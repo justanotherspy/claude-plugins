@@ -404,7 +404,7 @@ export async function applyPatch($: Engine, id: string): Promise<void> {
     return void (await tell($, `Nothing was changed, because the patch no longer fits: ${why}. Hand it to Claude to merge.`, true))
   }
   await change($, id, one => ({ ...one, haul: { ...one.haul!, patch: { ...patch, isApplied: true } } }))
-  await tell($, isThere ? 'The patch was in your working tree already.' : 'The patch is in your working tree, uncommitted. Look it over with git diff.')
+  await tell($, isThere ? 'The patch was in your working tree already.' : 'The patch is in your working tree, uncommitted. git diff shows what it changed, and git status lists the new files.')
 }
 
 /** Gives the results to this session. They are another agent's work, and the prompt says so. */
