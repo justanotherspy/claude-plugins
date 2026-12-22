@@ -7,7 +7,7 @@ import { HIGHEST_CAP } from '../lib/dossier.ts'
 import { answerRows, signal, wave } from '../lib/look.ts'
 import { duration, isOver, money } from '../lib/mission.ts'
 import {
-  applyPatch, bringHome, decide, enlist, foldDossier, go, halt, handOver, loadRecruits, loadSessions, markRead, message, nextCap,
+  applyPatch, bringHome, decide, sign, foldDossier, go, halt, handOver, loadRecruits, loadSessions, markRead, message, nextCap,
   openDossier, raiseCap, readSessionId, readThrough, sendAnswer, sendDossier, sendHomeFile, sendTraining, show, trust, typed, watch, writeAgentFiles, writeBrief,
 } from './actions.ts'
 import type { Engine } from './cloud.ts'
@@ -752,10 +752,10 @@ async function recruitPage($: Engine, { ui }: Shown, path: string) {
           />
         )}
         <Button
-          key="enlist"
+          key="sign"
           label={one.agentId ? 'Update it on your account' : 'Put it on your account'}
           variant={one.agentId ? 'secondary' : 'primary'}
-          onPress={() => start($, 'Talking to your account', () => enlist($, path))}
+          onPress={() => start($, 'Talking to your account', () => sign($, path))}
         />
         {!one.files && <Button key="files" label="Write files for ant apply" onPress={() => start($, 'Writing the files', () => writeAgentFiles($, path))} />}
         <Button key="back" hotkey="b" label="Back" onPress={back} />

@@ -4,8 +4,8 @@
  * does not carry over is listed, never dropped in silence.
  */
 
-import { slug, withHomeTools } from './dossier.ts'
-import type { NewAgent, Tool } from './wire.ts'
+import { MARK, slug, withHomeTools } from './dossier.ts'
+import type { Agent, Api, NewAgent, Tool } from './wire.ts'
 
 export type Recruit = { agent: NewAgent; notes: string[] }
 
@@ -153,6 +153,23 @@ const asText = (value: string | string[] | undefined): string | undefined => (ty
 const asList = (value: string | string[] | undefined): string[] | undefined => {
   if (value === undefined || value === '') return undefined
   return (Array.isArray(value) ? value : value.split(/,(?![^(]*\))/)).map(item => item.trim()).filter(Boolean)
+}
+
+/** Where an agent on the account says which subagent it came from. */
+export const SUBAGENT = `${MARK}_subagent`
+
+/** Which subagent a file is: its project and name, or the person's own. */
+export const markOf = (from: { path: string; name: string; root: string; home: string }): string =>
+  `${from.path.startsWith(`${from.root}/`) ? from.home : 'personal'}/${slug(from.name)}`
+
+export const recruited = (agents: Agent[], mark: string): Agent | undefined =>
+  agents.find(agent => !agent.archived_at && agent.metadata[SUBAGENT] === mark)
+
+/** Puts a subagent on the account, or brings the one already there up to date. */
+export async function enlist(api: Api, agent: NewAgent, mark: string): Promise<{ agent: Agent; isNew: boolean }> {
+  const known = recruited(await api.agents(), mark)
+  const wanted = { ...agent, metadata: { [SUBAGENT]: mark } }
+  return { agent: known ? await api.updateAgent(known.id, known.version, wanted) : await api.createAgent(wanted), isNew: !known }
 }
 
 /** The files `ant apply` keeps this agent in, by path. */

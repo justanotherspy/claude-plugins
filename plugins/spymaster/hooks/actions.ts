@@ -1,16 +1,16 @@
 /** What the buttons and commands do. */
 
 import type { SpymasterPage, SpymasterRecruit } from '../types'
-import { draftPrompt, HIGHEST_CAP, LOWEST_CAP, MARK, PATCH, pickCodename, readCap, readDraft, REPORT, slug } from '../lib/dossier.ts'
-import { HAULS, readNumstat, safeName, splitPatch } from '../lib/haul.ts'
+import { draftPrompt, HIGHEST_CAP, LOWEST_CAP, MARK, pickCodename, readCap, readDraft } from '../lib/dossier.ts'
+import { collect, splitPatch } from '../lib/haul.ts'
 import { launch } from '../lib/launch.ts'
 import { asRecord, clip, isOver, say, type Ask, type Mission } from '../lib/mission.ts'
 import { topOf } from '../lib/pack.ts'
-import { agentFiles, recruit } from '../lib/recruit.ts'
+import { agentFiles, enlist, markOf, recruit, recruited } from '../lib/recruit.ts'
 import { TRAINING } from '../lib/training.ts'
-import { dollars, text, toBase64, type NewAgent } from '../lib/wire.ts'
+import { dollars, text, type NewAgent } from '../lib/wire.ts'
 import { cloud, settings, thisComputer, type Engine } from './cloud.ts'
-import { change, claim, find, follow, hush, later, needsPerson, PANE, poll, readHomeFile, respond, sendResult, start, tell, where } from './desk.ts'
+import { change, claim, find, follow, hush, later, needsPerson, PANE, poll, readFile, respond, sendResult, start, tell, where } from './desk.ts'
 import { editDiffs, editDossier, editIsOpen, editPage, editRecruits, editRoster, editSessions, readDossier, readMissions, readReplies } from './state.ts'
 
 /**
@@ -160,7 +160,7 @@ export async function sendAnswer($: Engine, id: string, ask: Ask): Promise<void>
 
 export async function sendHomeFile($: Engine, id: string, ask: Extract<Ask, { kind: 'file' }>): Promise<void> {
   // Read again, since the file may have changed while the person was looking.
-  const found = await readHomeFile($, ask.path)
+  const found = await readFile($, ask.path)
   await ('refusal' in found ? sendResult($, id, ask, found.refusal, true) : sendResult($, id, ask, found.text))
 }
 
@@ -212,44 +212,19 @@ export async function bringHome($: Engine, id: string): Promise<void> {
   if (!(await claim($, id, true))) return
   const mission = await find($, id)
   if (!mission) return
-  const { root } = where()
-  const api = await cloud($, mission.isTraining)
-  const outputs = await api.outputs(id)
-  const folder = `${HAULS}/${slug(mission.codename)}`
-  if (!(await $.fs.exists(`${root}/${HAULS}/.gitignore`))) await $.fs.write(`${root}/${HAULS}/.gitignore`, '*\n')
-
-  const files: string[] = []
-  const missed: string[] = []
-  let report: string | undefined
-  for (const file of outputs) {
-    const name = safeName(file.filename, files)
-    if (file.size_bytes > MOST_DOWNLOAD) {
-      missed.push(`${name} (${Math.round(file.size_bytes / 1_000_000)} MB; download it from the Console)`)
-      continue
-    }
-    const bytes = await api.download(file.id)
-    await $.fs.write(`${root}/${folder}/${name}`, { base64: toBase64(bytes) })
-    files.push(name)
-    if (name === REPORT) report = clip(new TextDecoder().decode(bytes), 12_000)
-  }
-  const patch = files.includes(PATCH) ? await readPatch($, `${folder}/${PATCH}`) : undefined
-  await change($, id, one => ({
-    ...one,
-    files: outputs,
-    haul: { folder, files, missed, ...(report ? { report } : {}), ...(patch ? { patch } : {}) },
-  }))
+  const { files, haul } = await collect({
+    api: await cloud($, mission.isTraining),
+    computer: thisComputer($),
+    root: where().root,
+    mission,
+    most: MOST_DOWNLOAD,
+  })
+  await change($, id, one => ({ ...one, files, haul }))
 }
 
 async function gitHere($: Engine, args: string[]) {
   const top = (await topOf(thisComputer($), where().root)) ?? where().root
   return $.process.run(['git', '-C', top, ...args], { timeoutMs: 60_000 })
-}
-
-async function readPatch($: Engine, path: string): Promise<NonNullable<Mission['haul']>['patch']> {
-  const full = `${where().root}/${path}`
-  if (!(await $.fs.stat(full)).size) return undefined
-  const ran = await gitHere($, ['apply', '--numstat', '-z', full])
-  return { path, files: readNumstat(ran.stdout), isApplied: false }
 }
 
 /** Opens the patch for reading, file by file. */
@@ -293,8 +268,6 @@ ${patch ? `Read its report, then review ${patch.path} against the code as it is 
 
 // -------------------------------------------------- agents and sessions there are
 
-const SUBAGENT = `${MARK}_subagent`
-
 /** Agents already on the account, for the dossier's list. Quiet when there is no sign-in. */
 async function loadRoster($: Engine): Promise<void> {
   try {
@@ -337,7 +310,7 @@ export async function loadRecruits($: Engine): Promise<void> {
     const known = await (await cloud($)).agents()
     await editRecruits($, list =>
       list.map(one => {
-        const agent = known.find(other => !other.archived_at && other.metadata[SUBAGENT] === markOf(one))
+        const agent = recruited(known, markOf({ ...one, ...where() }))
         return agent ? { ...one, agentId: agent.id } : one
       }),
     )
@@ -346,24 +319,16 @@ export async function loadRecruits($: Engine): Promise<void> {
   }
 }
 
-/** Which subagent an agent came from: its project and name, or the person's own. */
-const markOf = ({ path, name }: { path: string; name: string }): string =>
-  `${path.startsWith(`${where().root}/`) ? where().home : 'personal'}/${slug(name)}`
-
 async function convert($: Engine, path: string): Promise<NewAgent> {
   return recruit(await $.fs.read(path), { fileName: path.split('/').pop()!, defaultModel: settings.model }).agent
 }
 
 /** Puts a subagent on the account, or brings the one already there up to date. */
-export async function enlist($: Engine, path: string): Promise<void> {
-  const agent = await convert($, path)
-  const mark = markOf({ path, name: agent.name })
-  const api = await cloud($)
-  const known = (await api.agents()).find(other => !other.archived_at && other.metadata[SUBAGENT] === mark)
-  const wanted = { ...agent, metadata: { [SUBAGENT]: mark } }
-  const { id, version } = known ? await api.updateAgent(known.id, known.version, wanted) : await api.createAgent(wanted)
-  await editRecruits($, list => list.map(one => (one.path === path ? { ...one, agentId: id } : one)))
-  await tell($, known ? `Updated on your account. It is now version ${version}.` : 'It is on your account. Send it on a mission from here, or use it anywhere the API is.')
+export async function sign($: Engine, path: string): Promise<void> {
+  const wanted = await convert($, path)
+  const { agent, isNew } = await enlist(await cloud($), wanted, markOf({ path, name: wanted.name, ...where() }))
+  await editRecruits($, list => list.map(one => (one.path === path ? { ...one, agentId: agent.id } : one)))
+  await tell($, isNew ? 'It is on your account. Send it on a mission from here, or use it anywhere the API is.' : `Updated on your account. It is now version ${agent.version}.`)
 }
 
 /** Writes the files `ant apply` keeps an agent in. A file that is there already stays as it is. */

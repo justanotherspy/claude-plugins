@@ -4,7 +4,7 @@
   "description": "Send Claude agents on missions in the cloud and run them from a live panel. Claude writes the brief from your conversation, a Managed Agent does the work in its own container with a spending cap, and its questions, approvals and patches come back to your session. Try it free with /spymaster demo.",
   "author": {
     "name": "justanotherspy",
-    "email": "daniel.schwartz@hey.com"
+    "url": "https://github.com/justanotherspy"
   },
   "homepage": "https://github.com/justanotherspy/claude-plugins/tree/main/plugins/spymaster",
   "repository": "https://github.com/justanotherspy/claude-plugins",

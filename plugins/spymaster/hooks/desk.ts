@@ -5,13 +5,12 @@
  * takes over when it goes quiet.
  */
 
-
-import { answerPrompt, asText, checkPath, MOST_FILE_BYTES } from '../lib/home.ts'
+import { answerPrompt, readHomeFile, type HomeFile } from '../lib/home.ts'
 import { homeOf } from '../lib/launch.ts'
 import { applyAll, applySession, clip, isOver, newMission, readFrom, settle, unsettle, type Ask, type Mission } from '../lib/mission.ts'
 import { pickCodename, slug } from '../lib/dossier.ts'
-import { ApiError, explain, fromBase64, text, type OutgoingEvent, type Session } from '../lib/wire.ts'
-import { cloud, settings, SignInNeeded, training, type Engine } from './cloud.ts'
+import { ApiError, explain, text, type OutgoingEvent, type Session } from '../lib/wire.ts'
+import { cloud, settings, SignInNeeded, thisComputer, training, type Engine } from './cloud.ts'
 import { editBusy, editIsOpen, editMissions, editNotice, editNow, editReplies, readIsOpen, readMissions, readPage, readReplies } from './state.ts'
 
 export const PANE = 'spymaster'
@@ -383,7 +382,7 @@ export async function draftAnswer($: Engine, id: string, ask: Extract<Ask, { kin
 async function offerFile($: Engine, id: string, ask: Extract<Ask, { kind: 'file' }>): Promise<void> {
   const mission = await find($, id)
   if (!mission) return
-  const found = await readHomeFile($, ask.path)
+  const found = await readFile($, ask.path)
   if ('refusal' in found) return sendResult($, id, ask, found.refusal, true)
   if (mission.trust.files && !found.isIgnored) return sendResult($, id, ask, found.text)
   await keepReply($, ask.id, {
@@ -393,26 +392,10 @@ async function offerFile($: Engine, id: string, ask: Extract<Ask, { kind: 'file'
   await alert($, mission, `Wants to read ${ask.path}`)
 }
 
-type HomeFile = { text: string; isIgnored: boolean } | { refusal: string }
-
-export async function readHomeFile($: Engine, path: string): Promise<HomeFile> {
-  const checked = checkPath(path)
-  if ('refusal' in checked) return checked
-  const full = `${root}/${checked.path}`
-  if (!(await $.fs.exists(full))) return { refusal: 'There is no such file in the project.' }
-  // A link inside the project may point anywhere, so the rules apply to where it ends.
-  const [top, file] = await Promise.all([$.fs.stat(root, { resolve: true }), $.fs.stat(full, { resolve: true })])
-  const inside = `${(top.realPath ?? root).replace(/[\\/]+$/, '')}/`
-  const real = (file.realPath ?? full).replace(/\\/g, '/')
-  if (!real.startsWith(inside.replace(/\\/g, '/'))) return { refusal: 'That path leads outside the project folder.' }
-  const again = checkPath(real.slice(inside.length))
-  if ('refusal' in again) return again
-  if (file.kind !== 'file') return { refusal: 'That is not a file.' }
-  if (file.size > MOST_FILE_BYTES) return { refusal: `That file is ${Math.round(file.size / 1024)} KB, and at most ${MOST_FILE_BYTES / 1000} KB can be sent.` }
-  const contents = asText(fromBase64((await $.fs.read(full, { as: 'bytes' })).base64))
-  if (contents === undefined) return { refusal: 'That file is not text.' }
-  const ignored = await $.process.run(['git', '-C', root, 'check-ignore', '--quiet', '--', checked.path]).catch(() => undefined)
-  return { text: await $.session.redact(contents), isIgnored: ignored?.exitCode === 0 }
+/** The file as it would leave: under the project's rules, and without the secrets this session knows of. */
+export async function readFile($: Engine, path: string): Promise<HomeFile> {
+  const found = await readHomeFile(thisComputer($), root, path)
+  return 'refusal' in found ? found : { ...found, text: await $.session.redact(found.text) }
 }
 
 // ------------------------------------------------------------- sending an answer

@@ -4,6 +4,8 @@
  * whoever approves it.
  */
 
+import type { Computer } from './pack.ts'
+
 /** Files left out of the code that is sent, and refused when asked for. */
 export const SECRET_PATHS = [
   '.env', '.env.*', '*.env', '.envrc', '.dev.vars', '.dev.vars.*',
@@ -56,6 +58,46 @@ export function asText(bytes: Uint8Array): string | undefined {
   const value = new TextDecoder().decode(bytes)
   return /[\u0000\ufffd]/.test(value) ? undefined : value
 }
+
+export type HomeFile = { text: string; isIgnored: boolean } | { refusal: string }
+
+/** Reads a file a cloud agent asked for, under the rules above. */
+export async function readHomeFile(computer: Computer, root: string, asked: string): Promise<HomeFile> {
+  const checked = checkPath(asked)
+  if ('refusal' in checked) return checked
+  const full = `${root}/${checked.path}`
+  if (!(await computer.exists(full))) return { refusal: 'There is no such file in the project.' }
+  // A link inside the project may point anywhere, so the rules apply to where it ends.
+  const [top, file] = await Promise.all([computer.look(root), computer.look(full)])
+  const inside = `${top.realPath.replace(/\\/g, '/').replace(/\/+$/, '')}/`
+  const real = file.realPath.replace(/\\/g, '/')
+  if (!real.startsWith(inside)) return { refusal: 'That path leads outside the project folder.' }
+  const again = checkPath(real.slice(inside.length))
+  if ('refusal' in again) return again
+  if (!file.isFile) return { refusal: 'That is not a file.' }
+  if (file.size > MOST_FILE_BYTES) return { refusal: `That file is ${Math.round(file.size / 1024)} KB, and at most ${MOST_FILE_BYTES / 1000} KB can be sent.` }
+  const contents = asText(await computer.readPart(file.realPath, 0, file.size))
+  if (contents === undefined) return { refusal: 'That file is not text.' }
+  const ignored = await computer.run(['git', '-C', root, 'check-ignore', '--quiet', '--', checked.path]).catch(() => undefined)
+  return { text: hideKeys(contents), isIgnored: ignored?.exitCode === 0 }
+}
+
+/** Shapes that are keys wherever they turn up. */
+const KEYS = [
+  /\bsk-ant-[\w-]{16,}/g,
+  /\bsk-[A-Za-z0-9_-]{32,}/g,
+  /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{40,}|glpat-[\w-]{18,})/g,
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
+  /\bAIza[\w-]{35}/g,
+  /\bxox[abeoprs]-[\w-]{16,}/g,
+  /\b[rs]k_live_\w{16,}/g,
+  /\bnpm_[A-Za-z0-9]{36}\b/g,
+  /\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+]
+
+/** Blanks out anything that is plainly a key, in what leaves this computer. */
+export const hideKeys = (value: string): string => KEYS.reduce((text, key) => text.replace(key, '[key removed]'), value)
 
 /** Asks this session a cloud agent's question. The question is quoted, not obeyed. */
 export const answerPrompt = (codename: string, title: string, question: string): string =>

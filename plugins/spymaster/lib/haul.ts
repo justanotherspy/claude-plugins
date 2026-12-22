@@ -1,6 +1,10 @@
 /** What a mission left behind, made safe to keep and quick to read. */
 
+import type { MissionFile, MissionHaul } from '../types/index.d.ts'
+import { PATCH, REPORT, slug } from './dossier.ts'
 import { clip } from './mission.ts'
+import { topOf, type Computer } from './pack.ts'
+import type { Api } from './wire.ts'
 
 /** Where missions put their files, in the project. Git ignores all of it. */
 export const HAULS = '.spymaster'
@@ -11,6 +15,45 @@ export function safeName(filename: string, taken: string[]): string {
   let name = plain
   for (let count = 2; taken.some(other => other.toLowerCase() === name.toLowerCase()); count++) name = `${count}-${plain}`
   return name
+}
+
+/** Brings the files a mission left into the project, in a folder git ignores. Nothing else is touched. */
+export async function collect(from: {
+  api: Api
+  computer: Computer
+  root: string
+  mission: { id: string; codename: string }
+  /** The largest file to fetch. */
+  most: number
+}): Promise<{ files: MissionFile[]; haul: MissionHaul }> {
+  const { api, computer, root, mission, most } = from
+  const outputs = await api.outputs(mission.id)
+  const folder = `${HAULS}/${slug(mission.codename)}`
+  if (!(await computer.exists(`${root}/${HAULS}/.gitignore`))) await computer.write(`${root}/${HAULS}/.gitignore`, '*\n')
+
+  const files: string[] = []
+  const missed: string[] = []
+  let report: string | undefined
+  for (const file of outputs) {
+    const name = safeName(file.filename, files)
+    if (file.size_bytes > most) {
+      missed.push(`${name} (${Math.round(file.size_bytes / 1_000_000)} MB; download it from the Console)`)
+      continue
+    }
+    const bytes = await api.download(file.id)
+    await computer.write(`${root}/${folder}/${name}`, bytes)
+    files.push(name)
+    if (name === REPORT) report = clip(new TextDecoder().decode(bytes), 12_000)
+  }
+  const patch = files.includes(PATCH) ? await readPatch(computer, root, `${folder}/${PATCH}`) : undefined
+  return { files: outputs, haul: { folder, files, missed, ...(report ? { report } : {}), ...(patch ? { patch } : {}) } }
+}
+
+async function readPatch(computer: Computer, root: string, path: string): Promise<MissionHaul['patch']> {
+  const full = `${root}/${path}`
+  if (!(await computer.size(full))) return undefined
+  const ran = await computer.run(['git', '-C', (await topOf(computer, root)) ?? root, 'apply', '--numstat', '-z', full], { timeoutMs: 60_000 })
+  return { path, files: readNumstat(ran.stdout), isApplied: false }
 }
 
 /** Files that act by themselves once they are in a project: worth a look before a patch goes in. */

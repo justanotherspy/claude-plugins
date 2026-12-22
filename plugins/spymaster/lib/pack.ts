@@ -14,8 +14,10 @@ export type Computer = {
   run: (argv: string[], more?: { env?: Record<string, string>; stdin?: string; timeoutMs?: number }) => Promise<Ran>
   exists: (path: string) => Promise<boolean>
   copy: (from: string, to: string) => Promise<void>
-  write: (path: string, text: string) => Promise<void>
+  write: (path: string, contents: string | Uint8Array) => Promise<void>
   size: (path: string) => Promise<number>
+  /** Where a path ends once links are followed, and what is there. */
+  look: (path: string) => Promise<{ realPath: string; isFile: boolean; size: number }>
   readPart: (path: string, offset: number, length: number) => Promise<Uint8Array>
   list: (path: string) => Promise<{ name: string; isFolder: boolean }[]>
   remove: (path: string) => Promise<void>

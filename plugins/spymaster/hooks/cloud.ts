@@ -86,10 +86,14 @@ export function thisComputer($: Engine): Computer {
     run: (argv, more) => $.process.run(argv, more),
     exists: path => $.fs.exists(path),
     copy: (from, to) => $.fs.copy(from, to),
-    write: async (path, text) => {
-      await $.fs.write(path, text)
+    write: async (path, contents) => {
+      await $.fs.write(path, typeof contents === 'string' ? contents : { base64: toBase64(contents) })
     },
     size: async path => (await $.fs.stat(path)).size,
+    look: async path => {
+      const { realPath, kind, size } = await $.fs.stat(path, { resolve: true })
+      return { realPath: realPath ?? path, isFile: kind === 'file', size }
+    },
     readPart: async (path, offset, length) => fromBase64((await $.fs.read(path, { as: 'bytes', offset, length })).base64),
     list: async path => (await $.fs.list(path)).map(({ name, kind }) => ({ name, isFolder: kind === 'dir' })),
     remove: path => $.fs.remove(path),
