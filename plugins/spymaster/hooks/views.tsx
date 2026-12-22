@@ -173,7 +173,13 @@ const totals = (mission: Mission, at: number): string => {
 function leadTo($: Engine, key: string | undefined, reason = key): void {
   if (!key || !reason || lead.last === reason) return
   lead.last = reason
-  later($, () => $.ui.focus({ requestId: PANE, key }))
+  later($, async () => {
+    try {
+      await $.ui.focus({ requestId: PANE, key })
+    } catch {
+      // A help, not a need: the keyboard stays where it was.
+    }
+  })
 }
 
 // ----------------------------------------------------------------- one mission
