@@ -1,0 +1,52 @@
+{
+  "name": "spymaster",
+  "version": "0.1.0",
+  "description": "Send Claude agents on missions in the cloud and run them from a live panel. Claude writes the brief from your conversation, a Managed Agent does the work in its own container with a spending cap, and its questions, approvals and patches come back to your session. Try it free with /spymaster demo.",
+  "author": {
+    "name": "justanotherspy",
+    "url": "https://github.com/justanotherspy"
+  },
+  "homepage": "https://github.com/justanotherspy/claude-plugins/tree/main/plugins/spymaster",
+  "repository": "https://github.com/justanotherspy/claude-plugins",
+  "license": "MIT",
+  "keywords": ["managed-agents", "mod", "agents", "mcp", "claude-api", "claude-code"],
+  "engines": { "claude-code": ">=2.1.347" },
+  "types": "./types/index.d.ts",
+  "network": { "hosts": ["api.anthropic.com"] },
+  "userConfig": {
+    "api_key": {
+      "type": "string",
+      "title": "Claude API key",
+      "description": "Pays for missions. Leave it empty to use your `ant auth login` sign-in, or a key in SPYMASTER_API_KEY or ANTHROPIC_API_KEY.",
+      "sensitive": true
+    },
+    "model": {
+      "type": "string",
+      "title": "Field agent's model",
+      "description": "The model that carries out missions when you do not pick an agent of your own.",
+      "options": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2"],
+      "default": "claude-opus-5-6"
+    },
+    "cap": {
+      "type": "number",
+      "title": "Spending cap",
+      "description": "The cap a new mission starts with, in dollars. You can change it on every mission.",
+      "default": 5,
+      "min": 0.5,
+      "max": 100
+    },
+    "answers": {
+      "type": "string",
+      "title": "Answers to a mission's questions",
+      "description": "When an agent asks this session something, Claude writes the answer. Read each one before it goes, or let them go by themselves.",
+      "options": ["show me first", "send by itself"],
+      "default": "show me first"
+    },
+    "confirm_spend": {
+      "type": "boolean",
+      "title": "Ask before Claude sends a mission",
+      "description": "Claude can send missions too. A form shows you the brief and the cap first, and where no form can be shown, nothing is sent. Turned off, Claude sends them by itself, up to the spending cap above.",
+      "default": true
+    }
+  }
+}

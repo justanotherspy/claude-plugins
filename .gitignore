@@ -1,0 +1,4 @@
+# Claude Code writes its types here when it loads a mod from this folder.
+.claude-plugin/types/
+plugins/*/tsconfig.json
+node_modules/
