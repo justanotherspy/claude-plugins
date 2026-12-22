@@ -431,7 +431,9 @@ function askBody($: Engine, shown: Shown, mission: Mission, ask: MissionAsk, rep
   const { id, trust: given } = mission
   const isAtWork = reply === undefined && isMetAtOnce(mission, ask)
   const isUntouched = reply === undefined && !isAtWork
-  const no = <Button key={`refuse-${ask.id}`} label="Refuse" onPress={() => answer($, ask, () => refuse($, id, ask))} />
+  // Refuse moves over once there is a file to send. It is drawn as a new one then, or the
+  // keyboard would go to where it was, which is where the button that sends has come.
+  const no = <Button key={ask.kind === 'file' && !reply ? `refuse-unread-${ask.id}` : `refuse-${ask.id}`} label="Refuse" onPress={() => answer($, ask, () => refuse($, id, ask))} />
   switch (ask.kind) {
     case 'approve':
       return (

@@ -38,6 +38,8 @@ export type World = {
   ran: string[][]
   /** What a command answers, by its words. The first that matches answers. */
   commands: [RegExp, Partial<{ exitCode: number; stdout: string; stderr: string }>][]
+  /** Has a look at things while a command runs. */
+  during: ((line: string) => Promise<unknown>) | undefined
   focused: string[]
   notes: string[]
   toasts: string[]
@@ -69,7 +71,7 @@ export function world(on: On, { env = { ANTHROPIC_API_KEY: 'test-key' }, story }
   const cloud = openTrainingCloud({ now: () => clock.now(), ...(story ? { story } : {}) })
   const it: World = {
     clock, cloud,
-    files: new Map(), store: new Map(), calls: [], ran: [], commands: [],
+    files: new Map(), store: new Map(), calls: [], ran: [], commands: [], during: undefined,
     focused: [], notes: [], toasts: [], prompts: [], statuses: [], taken: [],
     isPlaced: true, isOpen: false, isDown: false, isLosing: undefined, root: ROOT, links: new Map(), fork: undefined,
     pass: async seconds => {
@@ -159,10 +161,11 @@ export function world(on: On, { env = { ANTHROPIC_API_KEY: 'test-key' }, story }
     return { value: names.map(([path, text]) => ({ name: path.slice(e.path.length + 1), kind: 'file' as const, size: text.length, mtimeMs: 0, isLink: false })) }
   })
 
-  on('process.run', (_, e) => {
+  on('process.run', async (_, e) => {
     const argv = [...e.argv]
     it.ran.push(argv)
     const line = argv.join(' ')
+    await it.during?.(line)
     const [, answer] = it.commands.find(([words]) => words.test(line)) ?? []
     if (!answer && argv[0] === 'ant') throw new Error('spawn ant ENOENT')
     const usual = / apply --numstat /.test(line) ? { stdout: '9\t0\tspymaster-training.txt\0' } : / rev-parse /.test(line) ? { exitCode: 128 } : / check-ignore /.test(line) ? { exitCode: 1 } : {}

@@ -129,7 +129,12 @@ describe('answers', () => {
     it.commands.push([/check-ignore/, { exitCode: 0 }])
     await begin($)
     const ui = await sent($, it)
+    const early: (string | undefined)[] = []
+    it.during = async line => /check-ignore/.test(line) && early.push((await ui.find({ type: 'Button', text: 'Refuse' }))?.key)
     const refuse = await until(it, ui, /^refuse-/)
+    // A button that was there already keeps the keyboard at its old place, where "Send the file" has come.
+    expect(early.at(-1)).toMatch(/^refuse-/)
+    expect(early).not.toContain(refuse)
     expect(answers(it)[0]).toContain('secret')
     expect(await ui.find({ key: refuse.replace('refuse', 'trust') })).toBe(undefined)
     expect(await shown(ui)).toContain('password [redacted]')
@@ -256,7 +261,7 @@ describe('a session someone else started', () => {
     const look = await until(it, ui, /^look-/)
     expect(await ui.find({ text: 'The plan.' })).toBe(undefined)
     await it.pass(1)
-    await ui.press({ key: look.replace('look', 'refuse') })
+    await ui.press({ key: look.replace('look', 'refuse-unread') })
     await it.pass(1)
     expect(answers(it)).toEqual(['The plan is a secret.', 'The person who sent you would rather keep that file home. Carry on without it.'])
     expect(await ui.find({ key: 'erase' })).toBe(undefined)
