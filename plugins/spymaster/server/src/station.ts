@@ -17,7 +17,7 @@ import { missionTasks, POLL_MS, SHOWS_FORMS, showsForms } from './tasks.ts'
 import { haulLine, headline, quoted, standing, type Channel } from './words.ts'
 
 /** The plugin's version. A test holds it to plugin.json. */
-export const VERSION = '0.1.0'
+export const VERSION = '0.1.1'
 
 const INSTRUCTIONS = `Spymaster sends Claude agents (Claude Managed Agents) on missions in the cloud: each works alone in its own container on a copy of this project's code, under a spending cap, and leaves a patch and a report.
 

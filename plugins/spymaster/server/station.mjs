@@ -21028,7 +21028,7 @@ function splitParts(size) {
     parts.push({ offset, length: Math.min(PART_BYTES, size - offset) });
   return parts;
 }
-var partName = (index) => `code.tar.gz.${String(index).padStart(3, "0")}`;
+var partName = (index) => `code.tar.gz.${String(index).padStart(3, "0")}`, isPart = (name) => /^code\.tar\.gz\.\d{3,}$/.test(name);
 
 // ../lib/wire.ts
 var API_URL = "https://api.anthropic.com", API_VERSION = "2026-10-21", API_BETA = "managed-agents-2026-04-01", TOKEN_BETA = "oauth-2025-04-20";
@@ -21137,7 +21137,13 @@ Content-Type: ${type}\r
     deleteFile: async (id) => {
       await call("DELETE", `/v1/files/${encodeURIComponent(id)}`);
     },
-    outputs: async (id) => (await all("/v1/files", [["scope_id", id], ["limit", "100"]])).filter((file) => file.downloadable !== !1),
+    outputs: async (id) => {
+      let [files, { resources }] = await Promise.all([
+        all("/v1/files", [["scope_id", id], ["limit", "100"]]),
+        get(session(id))
+      ]), given = new Set(resources?.map((resource) => resource.file_id));
+      return files.filter((file) => file.downloadable !== !1 && !given.has(file.id) && !isPart(file.filename));
+    },
     download: async (id) => {
       let answer = await call("GET", `/v1/files/${encodeURIComponent(id)}/content`, void 0, {}, !0);
       return answer.base64 === void 0 ? utf8(answer.text) : fromBase64(answer.base64);
@@ -21898,7 +21904,8 @@ function openTrainingCloud({ now, speed = 1, story = rehearsal }) {
       let scope = sessions.get(query.scope_id ?? "");
       if (scope)
         play(scope);
-      return page((scope?.outputs ?? []).map((file) => strip(files.get(file))), query);
+      let listed = scope ? [...scope.resources.map((resource) => resource.file_id), ...scope.outputs] : [];
+      return page(listed.map((file) => strip(files.get(file))), query);
     }
     if (kind !== "sessions")
       return missing();
@@ -21910,7 +21917,10 @@ function openTrainingCloud({ now, speed = 1, story = rehearsal }) {
       let wanted = input;
       if (Object.keys(wanted.metadata).length > MOST_METADATA)
         return refuse(400, `metadata: at most ${MOST_METADATA} pairs.`);
-      let at = now(), created = {
+      let at = now(), given = wanted.resources ?? [];
+      if (given.some((resource) => !files.has(resource.file_id)))
+        return refuse(400, "resources: a file was not found.");
+      let created = {
         id: nextId("sesn"),
         title: wanted.title,
         status: "running",
@@ -21923,7 +21933,11 @@ function openTrainingCloud({ now, speed = 1, story = rehearsal }) {
         script: [],
         playedAt: at,
         spent: 0,
-        outputs: []
+        outputs: [],
+        resources: given.map((resource) => {
+          let { filename, bytes, mime_type } = files.get(resource.file_id);
+          return { ...resource, file_id: keep(filename, bytes, mime_type).id };
+        })
       };
       created.script = story((name, content) => {
         created.outputs = created.outputs.filter((id) => files.get(id)?.filename !== name), created.outputs.push(keep(name, utf8(content), "text/plain").id);
@@ -21945,7 +21959,9 @@ function openTrainingCloud({ now, speed = 1, story = rehearsal }) {
     if (method === "DELETE") {
       if (session.status === "running")
         return refuse(400, "A session cannot be deleted while it is running.");
-      return session.outputs.forEach((file) => files.delete(file)), sessions.delete(session.id), reply({ id: session.id, type: "session_deleted" });
+      for (let file of [...session.outputs, ...session.resources.map((resource) => resource.file_id)])
+        files.delete(file);
+      return sessions.delete(session.id), reply({ id: session.id, type: "session_deleted" });
     }
     if (method === "POST") {
       let change = input;
@@ -27830,7 +27846,7 @@ function read(ask, responses, key) {
 }
 
 // src/station.ts
-var VERSION = "0.1.0", INSTRUCTIONS = `Spymaster sends Claude agents (Claude Managed Agents) on missions in the cloud: each works alone in its own container on a copy of this project's code, under a spending cap, and leaves a patch and a report.
+var VERSION = "0.1.1", INSTRUCTIONS = `Spymaster sends Claude agents (Claude Managed Agents) on missions in the cloud: each works alone in its own container on a copy of this project's code, under a spending cap, and leaves a patch and a report.
 
 Use it when the person asks to send, delegate or hand off work to a cloud agent, or to check on one. A mission is billed to the person's Claude API account, so send one only when they asked for it or agreed to it. For work that is quick to do here, do it here.
 

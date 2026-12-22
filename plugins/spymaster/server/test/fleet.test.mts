@@ -162,6 +162,27 @@ describe('coming home', () => {
     assert.equal(now.haul, undefined)
   })
 
+  test('the code it was given stays behind, and is not taken for a file it left when that one is listed late', async () => {
+    let lists = 0
+    const { fleet, cloud, pass } = station({
+      story: twoRounds,
+      before: async request => {
+        if (!request.url.includes('scope_id=') || ++lists > 1) return
+        const [session] = [...cloud.sessions.values()]
+        const { outputs } = session!
+        session!.outputs = []
+        const answer = await cloud.wire(request)
+        session!.outputs = outputs
+        return answer
+      },
+    })
+    const { mission } = await fleet.send({ ...PLAN, sendsCode: true })
+    assert.equal(cloud.sessions.get(mission.id)!.resources.length, 1)
+    pass(5_000)
+    assert.deepEqual((await fleet.bring(mission.id)).haul?.files, ['round.txt'])
+    assert.equal(lists, 2)
+  })
+
   test('what it has cost is read while it works', async () => {
     const { fleet, pass } = station({ story: () => [speak(1_000, 'One.', 40), speak(600_000, 'Two.')] })
     const { mission } = await fleet.send(PLAN)

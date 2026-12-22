@@ -8,7 +8,7 @@
  */
 
 import type { MissionFile } from '../types/index.d.ts'
-import { hideKeys } from './home.ts'
+import { hideKeys, isPart } from './home.ts'
 
 export const API_URL = 'https://api.anthropic.com'
 export const API_VERSION = '2026-10-21'
@@ -56,6 +56,8 @@ export type Session = {
   agent: { id: string; name?: string; version?: number }
   budget: Budget | null
   usage?: { list_cost?: Money | null; active_seconds?: number }
+  /** What it was given. A file here is the session's own copy, with an id of its own. */
+  resources?: { type: string; file_id?: string }[]
 }
 
 export type Tool = { type: string; name?: string; [field: string]: unknown }
@@ -273,11 +275,15 @@ export function connect({ wire, credential, sleep, baseUrl = API_URL }: ApiOptio
     deleteFile: async (id: string): Promise<void> => {
       await call('DELETE', `/v1/files/${encodeURIComponent(id)}`)
     },
-    /** The files a session wrote to its outputs folder. */
-    outputs: async (id: string) =>
-      (await all<CloudFile>('/v1/files', [['scope_id', id], ['limit', '100']])).filter(
-        file => file.downloadable !== false,
-      ),
+    /** The files a session wrote. The list also has the ones it was given, such as the code, and offers those for download too. */
+    outputs: async (id: string): Promise<CloudFile[]> => {
+      const [files, { resources }] = await Promise.all([
+        all<CloudFile>('/v1/files', [['scope_id', id], ['limit', '100']]),
+        get<Session>(session(id)),
+      ])
+      const given = new Set(resources?.map(resource => resource.file_id))
+      return files.filter(file => file.downloadable !== false && !given.has(file.id) && !isPart(file.filename))
+    },
     download: async (id: string): Promise<Uint8Array> => {
       const answer = await call('GET', `/v1/files/${encodeURIComponent(id)}/content`, undefined, {}, true)
       return answer.base64 === undefined ? utf8(answer.text) : fromBase64(answer.base64)

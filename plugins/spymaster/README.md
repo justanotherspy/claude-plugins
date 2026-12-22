@@ -104,7 +104,7 @@ Set these when you install it, or later in `/plugin`.
 
 - The panel is a Claude Code [mod](https://code.claude.com/docs/en/plugins/mods/overview) and needs Claude Code 2.1.347 or later, in the terminal, the desktop app or VS Code.
 - Claude Code cloud sessions block calls to Managed Agents, so missions need Claude Code on your own computer. The rehearsal works anywhere.
-- Managed Agents is in beta, and this is version 0.1. So far it has been tested against a stand-in for the API and not the real one. If a mission goes wrong, please [open an issue](https://github.com/justanotherspy/claude-plugins/issues).
+- Managed Agents is in beta, and this is version 0.1. A first real mission has gone from brief to patch, sent through the MCP server with a sign-in from `ant`. The panel has not sent a real one yet, and the automated tests use a stand-in for the API. If a mission goes wrong, please [open an issue](https://github.com/justanotherspy/claude-plugins/issues).
 
 ## Work on it
 

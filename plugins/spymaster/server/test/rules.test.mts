@@ -334,6 +334,18 @@ describe('what comes home', () => {
     assert.equal(small.haul.missed.length, 2)
   })
 
+  test('a file that someone else\'s session was given is not one it left', async () => {
+    const { api, cloud, pass } = office()
+    const { session } = await launch({ api, dossier: DOSSIER, home: 'h', model: 'claude-opus-5-6' })
+    const { id } = await api.upload('data.csv', new TextEncoder().encode('1,2'), 'text/csv', 1)
+    const theirs = await api.createSession({ agent: { type: 'agent', id: session.agent.id, version: 1 }, environment_id: 'env', title: 'Theirs', metadata: {}, initial_events: [], resources: [{ type: 'file', file_id: id, mount_path: '/data.csv' }] })
+    assert.notEqual(theirs.resources![0]!.file_id, id)
+    const pretend = cloud.sessions.get(theirs.id)!
+    pretend.script = pretend.script.filter(beat => !beat.waits)
+    pass(120_000)
+    assert.deepEqual((await api.outputs(theirs.id)).map(file => file.filename).sort(), ['changes.patch', 'report.md'])
+  })
+
   test('a link by the folder\'s name is refused, and one by a file\'s name is replaced', async () => {
     const { api, cloud, pass } = office()
     const { session } = await launch({ api, dossier: DOSSIER, home: 'h', model: 'claude-opus-5-6' })
