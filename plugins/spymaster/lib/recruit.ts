@@ -4,6 +4,7 @@
  * does not carry over is listed, never dropped in silence.
  */
 
+import { hideKeys } from './home.ts'
 import { HOME_TOOLS, asRecord, clip } from './mission.ts'
 import { MARK, slug, WEB_TOOLS, withHomeTools } from './dossier.ts'
 import type { Agent, Api, NewAgent, Tool } from './wire.ts'
@@ -67,7 +68,10 @@ export function recruit(source: string, options: { fileName: string; defaultMode
   for (const [field, reason] of Object.entries(LOCAL_ONLY)) if (fields[field] !== undefined) notes.push(`Left out ${reason}.`)
   for (const field of Object.keys(fields)) if (!SILENT.has(field)) notes.push(`Left out "${field}", which has no match.`)
 
-  const description = asText(fields['description']) ?? `The ${name} subagent, from Claude Code.`
+  const described = asText(fields['description']) ?? `The ${name} subagent, from Claude Code.`
+  const description = hideKeys(described)
+  const instructions = hideKeys(body)
+  if (description !== described || instructions !== body) notes.push('What looks like a key in its text is blanked out, since everyone on the account can read an agent.')
   if (Array.from(description).length > MOST_DESCRIPTION) notes.push(`Its description is cut to ${MOST_DESCRIPTION} characters, the most the API takes.`)
 
   return {
@@ -75,7 +79,7 @@ export function recruit(source: string, options: { fileName: string; defaultMode
       name,
       description: clip(description, MOST_DESCRIPTION),
       model: hasEffort ? { id: model, effort } : model,
-      system: `${body.trim()}
+      system: `${instructions.trim()}
 
 You run in a cloud container on a copy of the project, not on the sender's computer. Leave anything they should get in /mnt/session/outputs.`,
       tools: withHomeTools(tools),

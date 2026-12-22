@@ -1,6 +1,6 @@
 {
   "name": "spymaster",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Send Claude agents on missions in the cloud and run them from a live panel. Claude writes the brief from your conversation, a Managed Agent does the work in its own container with a spending cap, and its questions, approvals and patches come back to your session. Try it free with /spymaster demo.",
   "author": {
     "name": "justanotherspy",

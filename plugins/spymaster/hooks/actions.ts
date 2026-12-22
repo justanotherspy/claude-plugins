@@ -212,6 +212,7 @@ async function dispatch($: Engine, ready: Dossier): Promise<void> {
       dossier: ready,
       home: homeOf(root, owner),
       model: settings.model,
+      isOnPanel: true,
       ...(top ? { code: { computer, top } } : {}),
     })
     kept = sent.kept

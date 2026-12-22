@@ -22652,7 +22652,9 @@ function recruit(source, options) {
   for (let field of Object.keys(fields))
     if (!SILENT.has(field))
       notes.push(`Left out "${field}", which has no match.`);
-  let description = asText2(fields.description) ?? `The ${name} subagent, from Claude Code.`;
+  let described = asText2(fields.description) ?? `The ${name} subagent, from Claude Code.`, description = hideKeys(described), instructions = hideKeys(body);
+  if (description !== described || instructions !== body)
+    notes.push("What looks like a key in its text is blanked out, since everyone on the account can read an agent.");
   if (Array.from(description).length > MOST_DESCRIPTION2)
     notes.push(`Its description is cut to ${MOST_DESCRIPTION2} characters, the most the API takes.`);
   return {
@@ -22660,7 +22662,7 @@ function recruit(source, options) {
       name,
       description: clip(description, MOST_DESCRIPTION2),
       model: hasEffort ? { id: model, effort } : model,
-      system: `${body.trim()}
+      system: `${instructions.trim()}
 
 You run in a cloud container on a copy of the project, not on the sender's computer. Leave anything they should get in /mnt/session/outputs.`,
       tools: withHomeTools(tools)
@@ -27846,7 +27848,7 @@ function read(ask, responses, key) {
 }
 
 // src/station.ts
-var VERSION = "0.1.1", INSTRUCTIONS = `Spymaster sends Claude agents (Claude Managed Agents) on missions in the cloud: each works alone in its own container on a copy of this project's code, under a spending cap, and leaves a patch and a report.
+var VERSION = "0.1.2", INSTRUCTIONS = `Spymaster sends Claude agents (Claude Managed Agents) on missions in the cloud: each works alone in its own container on a copy of this project's code, under a spending cap, and leaves a patch and a report.
 
 Use it when the person asks to send, delegate or hand off work to a cloud agent, or to check on one. A mission is billed to the person's Claude API account, so send one only when they asked for it or agreed to it. For work that is quick to do here, do it here.
 

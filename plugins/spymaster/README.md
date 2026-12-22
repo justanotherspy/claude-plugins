@@ -82,7 +82,7 @@ A mission uploads the files git knows about or would add, to your own Claude Pla
 
 - Files that look like secrets stay home: `.env`, private keys and key stores, `credentials.json`, `.npmrc`, Terraform state and others. The panel lists what it held back. A name is all it goes by, so a password written in a source file does go along.
 - A file git ignores is sent only if the agent asks for it and you say yes. A file that looks like a secret is refused even then.
-- Common kinds of key are blanked out of briefs, answers, notes and files the agent asks for. It cannot know every kind, so look at a file before you send it.
+- Common kinds of key are blanked out of briefs, answers, notes, files the agent asks for, and the text of a subagent you recruit. It cannot know every kind, so look at a file before you send it.
 - The agent's container reaches package registries, container registries, GitHub, GitLab and Bitbucket, and nothing else on the internet. Those are places it could also write to, if it had a login there. An agent of your own also reaches its remote MCP servers, but only the ones that need no sign-in, since Spymaster does not pass on a vault yet.
 - The account sees which project a mission belongs to as a hash of its folder and your git address, and neither of them as text.
 

@@ -3,6 +3,7 @@
 import type { CommandRunInput } from 'claude-code'
 import { describe, expect, test, type Engine } from 'claude-code/testing'
 
+import { ON_PANEL } from '../lib/launch.ts'
 import { speak, useTool, type Beat } from '../lib/training.ts'
 import { BAND, PANE, ROOT, world, type World } from './world.ts'
 
@@ -303,6 +304,8 @@ describe('sending', () => {
     expect(JSON.stringify(body.budget)).toContain('250')
     expect(JSON.stringify(body.initial_events)).toContain('- Links work.')
     expect(JSON.stringify(body)).not.toContain(ROOT)
+    // Tells the station server that the answers wait here for the person.
+    expect(body.metadata[ON_PANEL]).toBe('1')
     for (const call of it.calls) {
       expect(call.url.startsWith('https://api.anthropic.com/v1/')).toBe(true)
       expect(call.headers['x-api-key']).toBe('test-key')
