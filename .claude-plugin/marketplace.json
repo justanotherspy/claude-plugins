@@ -156,6 +156,23 @@
         "technical-writing"
       ],
       "strict": true
+    },
+    {
+      "name": "spymaster",
+      "source": "./plugins/spymaster",
+      "description": "Send Claude agents on missions in the cloud and run them from a live panel: a Claude Code mod and MCP server for Claude Managed Agents. Claude writes the brief from your conversation, the agent works on a copy of your code with a spending cap, and its questions, approvals and patches come back to your session. Also turns your subagents into Managed Agents. Try it free with /spymaster demo.",
+      "homepage": "https://github.com/justanotherspy/claude-plugins/tree/main/plugins/spymaster",
+      "repository": "https://github.com/justanotherspy/claude-plugins",
+      "license": "MIT",
+      "category": "development",
+      "keywords": [
+        "managed-agents",
+        "mod",
+        "agents",
+        "mcp",
+        "claude-api"
+      ],
+      "strict": true
     }
   ]
 }

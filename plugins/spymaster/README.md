@@ -4,7 +4,7 @@ Send Claude agents on missions in the cloud, and run them from a panel inside Cl
 
 You say what you want done. Claude writes the brief from the conversation you are having, a [Managed Agent](https://platform.claude.com/docs/en/managed-agents/overview) does the work on a copy of your code in its own container, and everything it needs from you comes back to your session: questions, approvals, files, and at the end a patch to review.
 
-![A rehearsal in the panel: the agent has stopped to ask for a decision, with its log below](docs/mission.png)
+![An example mission beside a conversation: the agent has stopped to ask for a decision, with its log below](docs/mission.png)
 
 ## Try it
 

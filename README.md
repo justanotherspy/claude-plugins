@@ -17,6 +17,7 @@ catalogs them all and points at where to fetch each one.
 | `hey`           | [`justanotherspy/hey-cli`](https://github.com/justanotherspy/hey-cli) (fork of `basecamp/hey-cli`) | HEY email, calendars, todos, journal and time tracking from Claude Code (external plugin, maintained by 37signals). Needs the `hey` binary on PATH. |
 | `sprites`       | [`superfly/sprites-claude-plugin`](https://github.com/superfly/sprites-claude-plugin) | Create, inspect, and operate remote Sprites environments (external plugin, maintained by Fly.io). |
 | `output-styles` | [`plugins/output-styles`](plugins/output-styles)                    | Output styles for Claude Code — currently `ASD-STE100`, Simplified Technical English for prose. |
+| `spymaster`     | [`plugins/spymaster`](plugins/spymaster)                            | Send Claude Managed Agents on missions from inside Claude Code: a mod with a live panel for their questions, approvals and patches, and an MCP server so Claude can send them too. `/spymaster demo` is free and needs no key. |
 
 ## How sources are declared
 
@@ -27,7 +28,7 @@ per the [plugin marketplace reference](https://code.claude.com/docs/en/plugin-ma
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------- |
 | A subdirectory of another repo              | [`git-subdir`](https://code.claude.com/docs/en/plugin-marketplaces#git-subdirectories) with an `https://` `url` + `path` | `shuck`, `garlic`, `sproot`, `sprites` |
 | The root of another repo                    | `github` with `repo`                                                                                            | `humanizer`, `hey`           |
-| This repo                                   | A relative path starting with `./`                                                                              | `output-styles`              |
+| This repo                                   | A relative path starting with `./`                                                                              | `output-styles`, `spymaster` |
 
 `git-subdir` does a partial clone (`--filter=tree:0`) and materializes only the
 named subdirectory, so pulling `plugins/shuck` does not download the rest of
@@ -67,6 +68,7 @@ Then install the plugins you want:
 /plugin install hey@justanotherspy
 /plugin install sprites@justanotherspy
 /plugin install output-styles@justanotherspy
+/plugin install spymaster@justanotherspy
 ```
 
 To enable plugins automatically for a repo, add them to that repo's
@@ -102,4 +104,5 @@ request that touches `.claude-plugin/`, `plugins/` or `scripts/`, on pushes to
 `strict: true`, `https://` URLs for git sources, which the marketplace sync
 requires and the manifest validator does not check), then fetches each plugin
 from its real source and validates it: `--strict` for plugins maintained here,
-errors only for external plugins (entries with an `author`).
+errors only for external plugins (entries with an `author`). A second job runs
+the tests of `plugins/spymaster`, and fails when its built server is out of date.
