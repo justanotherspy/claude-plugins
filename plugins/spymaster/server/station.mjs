@@ -27744,13 +27744,11 @@ function confirmation(plan) {
 
 A grader checks:
 ${plan.checks.map((check) => `- ${check}`).join(`
-`)}` : "";
+`)}` : "", parcel = plan.sendsCode ? "It gets a copy of this project, without git-ignored files or secrets." : "No code goes with it.";
   return inputRequired.elicit({
-    message: `Send ${plan.agentName ?? "a field agent"} on "${plan.title}"?
+    message: `Send ${plan.agentName ?? "a field agent"} on "${plan.title}"? Your Claude API account pays. ${parcel}
 
-${clip(plan.brief, 900)}${checks}
-
-${plan.sendsCode ? "It gets a copy of this project, without git-ignored files or secrets." : "No code goes with it."} It is billed to your Claude API account.`,
+${clip(plan.brief, 900)}${checks}`,
     requestedSchema: {
       type: "object",
       properties: {

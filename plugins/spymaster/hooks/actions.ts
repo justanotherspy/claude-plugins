@@ -19,22 +19,43 @@ import { editDiffs, editDossier, editIsOpen, editPage, editRecruits, editRoster,
  */
 export const typed = new Map<string, string>()
 
+/** When each ask came on show, and what was last handed the keyboard. Both start over when the page changes. */
+export const shownAt = new Map<string, number>()
+export const lead = { last: '' }
+
 const typedOr = (field: string, fallback: string): string => typed.get(field) ?? fallback
 
 // ------------------------------------------------------------------- the panel
 
+function turnPage(): void {
+  shownAt.clear()
+  lead.last = ''
+}
+
 export async function show($: Engine, next: SpymasterPage): Promise<boolean> {
+  turnPage()
   await editPage($, () => next)
-  if (next.at === 'mission') await markRead($, next.id)
+  if (next.at === 'mission') await arrive($, next.id)
   const { isPlaced } = await $.ui.open({ id: PANE, title: 'Spymaster', focus: true, closeOnEscape: true, rows: 22 })
   await editIsOpen($, () => isPlaced)
   return isPlaced
 }
 
 export async function go($: Engine, next: SpymasterPage): Promise<void> {
+  turnPage()
   await hush($)
   await editPage($, () => next)
-  if (next.at === 'mission') await markRead($, next.id)
+  if (next.at === 'mission') await arrive($, next.id)
+}
+
+/** The window someone reads a mission in looks after it, so that its asks are dealt with there. */
+async function arrive($: Engine, id: string): Promise<void> {
+  await markRead($, id)
+  const mission = await find($, id)
+  if (!mission || isOver(mission)) return
+  later($, async () => {
+    if (await claim($, id, true)) await poll($, id)
+  })
 }
 
 export async function markRead($: Engine, id: string): Promise<void> {

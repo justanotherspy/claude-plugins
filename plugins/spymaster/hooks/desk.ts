@@ -44,6 +44,9 @@ let shownStatus: string | undefined
 
 export const where = () => ({ root, home })
 
+/** Whether someone is at this window to show things to. */
+export const isMinded = () => isMinding
+
 // ---------------------------------------------------------------- small tools
 
 /** Starts work after the current event is over, so a press or a command answers at once. */

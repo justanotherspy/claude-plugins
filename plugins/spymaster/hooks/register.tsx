@@ -11,7 +11,7 @@ import type { Register } from 'claude-code'
 import { readCap } from '../lib/dossier.ts'
 import { describe, loadRecruits, loadSessions, openDossier, pickUp, readSessionId, sendTraining, show, watch } from './actions.ts'
 import { settings } from './cloud.ts'
-import { close, later, open, start } from './desk.ts'
+import { close, isMinded, later, open, start } from './desk.ts'
 import { band, bandMission, panel } from './views.tsx'
 
 const HELP = `/spymaster                 open the station
@@ -83,11 +83,21 @@ export const register: Register = (on, options) => {
     }
   })
 
-  // Claude sends missions through the station server. The panel follows those too.
+  // Claude sends missions through the station server. The panel follows those and
+  // shows what they ask for, so the server is told to put up no forms of its own.
   on('tool.call', { tool: 'mcp__plugin_spymaster_station__send_mission' }, async ($, e, next) => {
-    const ran = await next(e)
-    later($, () => pickUp($))
-    return ran
+    if (e.rehearsal === true || !isMinded()) return next(e)
+    let isOut = true
+    const look = () => {
+      if (isOut) later($, () => pickUp($).catch(() => {}).then(look), 6_000)
+    }
+    look()
+    try {
+      return await next({ ...e, panel: true })
+    } finally {
+      isOut = false
+      later($, () => pickUp($))
+    }
   })
 
   on('ui.render', { component: 'Pane', requestId: 'spymaster' }, ($, e) => panel($, e))

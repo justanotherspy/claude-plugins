@@ -7,11 +7,11 @@ import { HIGHEST_CAP } from '../lib/dossier.ts'
 import { answerRows, signal, wave } from '../lib/look.ts'
 import { duration, isOver, money } from '../lib/mission.ts'
 import {
-  applyPatch, bringHome, decide, sign, foldDossier, go, halt, handOver, loadRecruits, loadSessions, markRead, message, nextCap,
-  openDossier, raiseCap, readSessionId, readThrough, sendAnswer, sendDossier, sendHomeFile, sendTraining, show, trust, typed, watch, writeAgentFiles, writeBrief,
+  applyPatch, bringHome, decide, sign, foldDossier, go, halt, handOver, lead, loadRecruits, loadSessions, markRead, message, nextCap,
+  openDossier, raiseCap, readSessionId, readThrough, sendAnswer, sendDossier, sendHomeFile, sendTraining, show, shownAt, trust, typed, watch, writeAgentFiles, writeBrief,
 } from './actions.ts'
 import type { Engine } from './cloud.ts'
-import { forget, needsPerson, PANE, sendResult, start, tell } from './desk.ts'
+import { forget, later, needsPerson, PANE, sendResult, start, tell } from './desk.ts'
 import { editDossier, readBusy, readDiffs, readDossier, readIsOpen, readMissions, readNotice, readNow, readPage, readRecruits, readReplies, readRoster, readSessions } from './state.ts'
 
 type Ui = ReturnType<Engine['ui']['resolve']>
@@ -72,6 +72,8 @@ async function station($: Engine, { ui, columns }: Shown) {
   const at = await readNow($)
   const out = list.filter(mission => !isOver(mission))
   const spent = list.filter(mission => !mission.isTraining).reduce((sum, mission) => sum + mission.spentCents, 0)
+  const next = list.find(needsPerson) ?? list.find(mission => isOver(mission) && !mission.isRead)
+  leadTo($, next ? `open-${next.id}` : list.length ? 'send' : 'rehearse', 'station')
   return (
     <Box flexDirection="column" gap={1}>
       <Box justifyContent="space-between">
@@ -163,6 +165,17 @@ const totals = (mission: Mission, at: number): string => {
   return `${duration((mission.endedAt ?? clockOf(mission, at)) - mission.startedAt)} · ${cost}`
 }
 
+/**
+ * Hands the keyboard to what the page is about, once for each `reason`. Left
+ * alone it stays at the place on the page where the last page had it, which may
+ * be a button nobody chose.
+ */
+function leadTo($: Engine, key: string | undefined, reason = key): void {
+  if (!key || !reason || lead.last === reason) return
+  lead.last = reason
+  later($, () => $.ui.focus({ requestId: PANE, key }))
+}
+
 // ----------------------------------------------------------------- one mission
 
 async function missionPage($: Engine, shown: Shown, id: string) {
@@ -183,13 +196,17 @@ async function missionPage($: Engine, shown: Shown, id: string) {
   }
   const drafted = await readReplies($)
   await noteShown($, mission.asks)
+  const note = `note:${mission.id}`
+  const isWriting = Boolean(typed.get(note))
   const isEnded = isOver(mission)
   const { word, color } = STATUS[mission.status]
   // Its last words are the report, which has a place of its own.
-  const log = isEnded && mission.log.at(-1)?.kind === 'say' ? mission.log.slice(0, -1) : mission.log
+  const log = mission.status === 'done' && mission.log.at(-1)?.kind === 'say' ? mission.log.slice(0, -1) : mission.log
   const lines = log.slice(-(isEnded ? 6 : Math.max(8, rows - 16)))
   const cap = mission.capCents
-  const sent = mission.log.filter(line => line.kind === 'you').length
+  const messageKey = `message-${mission.id}-${mission.log.filter(line => line.kind === 'you').length}`
+  const ask = mission.asks[0]
+  if (!isWriting) leadTo($, ask ? (leadKey(ask, drafted[ask.id]) ?? 'back') : !isEnded ? messageKey : mission.haul ? 'read' : 'bring')
   return (
     <Box flexDirection="column" gap={1}>
       <Box flexDirection="column">
@@ -221,13 +238,17 @@ async function missionPage($: Engine, shown: Shown, id: string) {
         {lines.map(line => logLine(ui, line, isEnded))}
       </Box>
 
-      {!needsPerson(mission) && (
+      {(isWriting || !needsPerson(mission)) && (
         <Input
-          key={`message-${mission.id}-${sent}`}
+          key={messageKey}
           label="Message"
           placeholder={isEnded ? 'Send it back with notes' : 'Tell it something'}
           submitLabel="send"
-          onSubmit={words => start($, 'Sending', () => message($, id, words))}
+          onInput={words => typed.set(note, words)}
+          onSubmit={words => {
+            typed.delete(note)
+            start($, 'Sending', () => message($, id, words))
+          }}
         />
       )}
       <Box columnGap={1} flexWrap="wrap">
@@ -317,9 +338,22 @@ function askCard($: Engine, shown: Shown, mission: Mission, ask: MissionAsk, rep
 /** In the terminal a field wraps its text only when every box around it has a width of its own. */
 const wide = ({ isTerminal, columns }: Shown, less: number) => (isTerminal ? { width: columns - less } : {})
 
-/** When each ask was first on show. An Enter meant for something else must not answer one that just slid under it. */
-const shownAt = new Map<string, number>()
+/** An Enter meant for something else must not answer an ask that just slid under it. */
 const SETTLE_MS = 700
+
+/** The element that answers an ask, once it has something to answer with. */
+function leadKey(ask: MissionAsk, reply: SpymasterReply | undefined): string | undefined {
+  switch (ask.kind) {
+    case 'approve':
+      return `allow-${ask.id}`
+    case 'question-for-you':
+      return ask.choices.length ? `choice-0-${ask.id}` : `answer-${ask.id}`
+    case 'question-for-session':
+      return reply && (reply.text ? `send-${ask.id}` : `answer-${ask.id}`)
+    case 'file':
+      return reply && (reply.problem ? `refuse-${ask.id}` : `file-${ask.id}`)
+  }
+}
 
 async function noteShown($: Engine, asks: MissionAsk[]): Promise<void> {
   const at = await $.clock.now()
@@ -461,7 +495,8 @@ function askBody($: Engine, shown: Shown, { id, trust: given }: Mission, ask: Mi
 function homecoming($: Engine, { ui, columns }: Shown, mission: Mission) {
   const { Box, Button, Markdown, Text } = ui
   const { id, haul, files = [] } = mission
-  const report = haul?.report ?? mission.report
+  // One that broke off midway has no report, only a last thing it said.
+  const report = haul?.report ?? (mission.status === 'done' ? mission.report : undefined)
   const patch = haul?.patch
   const width = Math.max(20, columns - 20)
   return (
@@ -593,6 +628,7 @@ async function dossierPage($: Engine, { ui, columns }: Shown) {
     await foldDossier($)
     await editDossier($, now => now && change(now))
   }
+  leadTo($, 'title')
   const picked = one.agentId && !agents.some(agent => agent.id === one.agentId) ? [{ id: one.agentId, name: one.agentName ?? 'Your agent' }] : []
   return (
     <Box flexDirection="column" gap={1}>

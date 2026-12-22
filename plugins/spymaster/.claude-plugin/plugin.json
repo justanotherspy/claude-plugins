@@ -40,6 +40,12 @@
       "description": "When an agent asks this session something, Claude writes the answer. Read each one before it goes, or let them go by themselves.",
       "options": ["show me first", "send by itself"],
       "default": "show me first"
+    },
+    "confirm_spend": {
+      "type": "boolean",
+      "title": "Ask before Claude sends a mission",
+      "description": "Claude can send missions too. A form shows you the brief and the cap first. Turned off, Claude sends them by itself, up to the spending cap above.",
+      "default": true
     }
   }
 }

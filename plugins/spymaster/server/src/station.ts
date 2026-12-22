@@ -282,10 +282,12 @@ const isQuestion = (ask: Ask): boolean => ask.kind !== 'approve' && ask.kind !==
 const describeAgent = (agent: Agent): string => `- ${agent.id}: ${JSON.stringify(clip(agent.name, 60))}, ${JSON.stringify(clip(agent.description ?? 'no description', 200))}`
 
 /** What the person agrees to before anything is spent. */
+// A terminal shows only the first few lines of this, so what it costs and what leaves the machine come first.
 function confirmation(plan: Plan) {
   const checks = plan.checks.length ? `\n\nA grader checks:\n${plan.checks.map(check => `- ${check}`).join('\n')}` : ''
+  const parcel = plan.sendsCode ? 'It gets a copy of this project, without git-ignored files or secrets.' : 'No code goes with it.'
   return inputRequired.elicit({
-    message: `Send ${plan.agentName ?? 'a field agent'} on "${plan.title}"?\n\n${clip(plan.brief, 900)}${checks}\n\n${plan.sendsCode ? 'It gets a copy of this project, without git-ignored files or secrets.' : 'No code goes with it.'} It is billed to your Claude API account.`,
+    message: `Send ${plan.agentName ?? 'a field agent'} on "${plan.title}"? Your Claude API account pays. ${parcel}\n\n${clip(plan.brief, 900)}${checks}`,
     requestedSchema: {
       type: 'object',
       properties: {
