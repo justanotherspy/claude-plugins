@@ -42,6 +42,8 @@ export type World = {
   notes: string[]
   toasts: string[]
   prompts: string[]
+  /** Command names that another plugin holds. */
+  taken: string[]
   statuses: (string | undefined)[]
   isPlaced: boolean
   isOpen: boolean
@@ -62,7 +64,7 @@ export function world(on: On, { env = { ANTHROPIC_API_KEY: 'test-key' }, story }
   const it: World = {
     clock, cloud,
     files: new Map(), store: new Map(), calls: [], ran: [], commands: [],
-    focused: [], notes: [], toasts: [], prompts: [], statuses: [],
+    focused: [], notes: [], toasts: [], prompts: [], statuses: [], taken: [],
     isPlaced: true, isOpen: false, isDown: false, fork: undefined,
     pass: async seconds => {
       for (let second = 0; second < seconds; second++) await clock.advance(1000)
@@ -74,7 +76,10 @@ export function world(on: On, { env = { ANTHROPIC_API_KEY: 'test-key' }, story }
   on('session.id', () => ({ value: 'window-1' }))
   on('session.root', () => ({ value: ROOT }))
   on('session.redact', (_, e) => ({ value: e.text.replaceAll('hunter2', '[redacted]') }))
-  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('command.register', (_, e) => {
+    if ([e.name, ...(e.aliases ?? [])].some(name => it.taken.includes(name))) throw new Error(`"/${e.name}" refused: a name is taken`)
+    return { value: { command: e.name } }
+  })
 
   on('ui.open', () => {
     it.isOpen = it.isPlaced

@@ -3,12 +3,12 @@
 import type { RenderInput } from 'claude-code'
 
 import type { Dossier, Mission, MissionAsk, MissionLine, MissionStatus, SpymasterPage, SpymasterRecruit, SpymasterReply } from '../types'
-import { HIGHEST_CAP } from '../lib/dossier.ts'
+import { HIGHEST_CAP, readCap } from '../lib/dossier.ts'
 import { answerRows, signal, wave } from '../lib/look.ts'
 import { duration, isOver, money } from '../lib/mission.ts'
 import {
-  applyPatch, bringHome, decide, sign, foldDossier, go, halt, handOver, lead, loadRecruits, loadSessions, markRead, message, nextCap,
-  openDossier, raiseCap, readSessionId, readThrough, sendAnswer, sendDossier, sendHomeFile, sendTraining, show, shownAt, trust, typed, watch, writeAgentFiles, writeBrief,
+  applyPatch, bringHome, clearTyped, decide, enter, entered, sign, foldDossier, go, halt, handOver, lead, loadRecruits, loadSessions, markRead, message, nextCap,
+  openDossier, raiseCap, readSessionId, readThrough, refused, sendAnswer, sendDossier, sendHomeFile, sendTraining, show, shownAt, trust, typed, watch, writeAgentFiles, writeBrief,
 } from './actions.ts'
 import type { Engine } from './cloud.ts'
 import { forget, later, needsPerson, PANE, sendResult, start, tell } from './desk.ts'
@@ -182,6 +182,9 @@ function leadTo($: Engine, key: string | undefined, reason = key): void {
   })
 }
 
+/** A field that stays on the page after an Enter is drawn as a new one, since the terminal has emptied it. */
+const fieldKey = (name: string): string => (entered.has(name) ? `${name}-${entered.get(name)}` : name)
+
 // ----------------------------------------------------------------- one mission
 
 async function missionPage($: Engine, shown: Shown, id: string) {
@@ -353,9 +356,9 @@ function leadKey(ask: MissionAsk, reply: SpymasterReply | undefined): string | u
     case 'approve':
       return `allow-${ask.id}`
     case 'question-for-you':
-      return ask.choices.length ? `choice-0-${ask.id}` : `answer-${ask.id}`
+      return ask.choices.length ? `choice-0-${ask.id}` : fieldKey(`answer-${ask.id}`)
     case 'question-for-session':
-      return reply && (reply.text ? `send-${ask.id}` : `answer-${ask.id}`)
+      return reply && (reply.text ? `send-${ask.id}` : fieldKey(`answer-${ask.id}`))
     case 'file':
       return reply && (reply.problem ? `refuse-${ask.id}` : `file-${ask.id}`)
   }
@@ -366,8 +369,9 @@ async function noteShown($: Engine, asks: MissionAsk[]): Promise<void> {
   for (const ask of asks) if (!shownAt.has(ask.id)) shownAt.set(ask.id, at)
 }
 
-async function answer($: Engine, ask: MissionAsk, job: () => Promise<unknown>): Promise<void> {
+async function answer($: Engine, ask: MissionAsk, job: () => Promise<unknown>, words?: string): Promise<void> {
   if ((await $.clock.now()) - (shownAt.get(ask.id) ?? 0) < SETTLE_MS) {
+    if (words !== undefined) enter(`answer-${ask.id}`, words)
     return tell($, 'That question had only just appeared, so nothing was sent. Press again if you meant it.')
   }
   start($, 'Sending', job)
@@ -396,17 +400,17 @@ function askBody($: Engine, shown: Shown, { id, trust: given }: Mission, ask: Mi
           {reply?.problem && <Text dimColor>{reply.problem}</Text>}
           {reply !== undefined && (
             <Input
-              key={`answer-${ask.id}`}
+              key={fieldKey(`answer-${ask.id}`)}
               autoFocus
               label="Answer"
-              value={reply.text}
+              value={refused.get(`answer-${ask.id}`) ?? reply.text}
               placeholder="Write the answer"
               rows={answerRows(reply.text, columns - 13)}
               submitLabel="send"
-              onInput={words => typed.set(`answer:${ask.id}`, words)}
+              onInput={words => typed.set(`answer-${ask.id}`, words)}
               onSubmit={words => {
-                typed.set(`answer:${ask.id}`, words)
-                answer($, ask, () => sendAnswer($, id, ask))
+                typed.set(`answer-${ask.id}`, words)
+                answer($, ask, () => sendAnswer($, id, ask), words)
               }}
             />
           )}
@@ -441,14 +445,15 @@ function askBody($: Engine, shown: Shown, { id, trust: given }: Mission, ask: Mi
             </Box>
           )}
           <Input
-            key={`answer-${ask.id}`}
+            key={fieldKey(`answer-${ask.id}`)}
             autoFocus
             label="Answer"
+            value={refused.get(`answer-${ask.id}`) ?? ''}
             placeholder={ask.choices.length ? 'Or write your own' : 'Write your answer'}
             submitLabel="send"
             onSubmit={words => {
-              typed.set(`answer:${ask.id}`, words)
-              answer($, ask, () => sendAnswer($, id, ask))
+              typed.set(`answer-${ask.id}`, words)
+              answer($, ask, () => sendAnswer($, id, ask), words)
             }}
           />
         </Box>
@@ -606,6 +611,12 @@ async function patchPage($: Engine, { ui }: Shown, id: string) {
 
 // ----------------------------------------------------------------- the dossier
 
+/** Where Enter goes from each field of a dossier. Sending takes a press of its own. */
+const NEXT: Record<string, string> = { title: 'brief', brief: 'checks', checks: 'cap', cap: 'go' }
+
+/** The element of the dossier that has the keyboard, by the dossier's codename. */
+let turn = { of: '', key: 'title', count: 0 }
+
 async function dossierPage($: Engine, { ui, columns }: Shown) {
   const { Box, Button, Input, Select, Text } = ui
   const one = await readDossier($)
@@ -621,20 +632,26 @@ async function dossierPage($: Engine, { ui, columns }: Shown) {
       </Box>
     )
   }
-  const field = (name: string) => ({
-    onInput: (value: string) => void typed.set(name, value),
-    onSubmit: async (value: string) => {
-      typed.set(name, value)
+  if (turn.of !== one.codename) turn = { of: one.codename, key: 'title', count: 0 }
+  const field = (name: string, value: string) => ({
+    key: fieldKey(name),
+    value: refused.get(name) ?? value,
+    onInput: (words: string) => void typed.set(name, words),
+    onSubmit: async (words: string) => {
+      typed.set(name, words)
+      const isRefused = name === 'cap' ? readCap(words) === undefined : name === 'brief' && !words.trim()
+      enter(name, isRefused ? words : undefined)
+      turn = { of: one.codename, key: isRefused ? name : NEXT[name]!, count: turn.count + 1 }
       const { problem } = await foldDossier($)
-      if (problem) await tell($, problem, true)
+      if (problem && isRefused) await tell($, problem, true)
     },
-    submitLabel: 'keep',
+    submitLabel: 'next',
   })
   const edit = async (change: (now: Dossier) => Dossier) => {
     await foldDossier($)
     await editDossier($, now => now && change(now))
   }
-  leadTo($, 'title')
+  leadTo($, fieldKey(turn.key), `${turn.of} ${turn.count}`)
   const picked = one.agentId && !agents.some(agent => agent.id === one.agentId) ? [{ id: one.agentId, name: one.agentName ?? 'Your agent' }] : []
   return (
     <Box flexDirection="column" gap={1}>
@@ -642,27 +659,23 @@ async function dossierPage($: Engine, { ui, columns }: Shown) {
         <Text weight="bold" size="heading">Dossier: {one.codename}</Text>
         <Text dimColor>not sent yet</Text>
       </Box>
-      <Input key="title" label="Title" value={one.title} placeholder="Three to eight words" {...field('title')} />
+      <Input {...field('title', one.title)} label="Title" placeholder="Three to eight words" />
       <Input
-        key="brief"
+        {...field('brief', one.brief)}
         label="Brief"
-        value={one.brief}
         placeholder="What should be true when it is done, and what it needs to know"
         rows={Math.max(6, answerRows(one.brief, columns - 7, 14))}
-        {...field('brief')}
       />
       <Box flexDirection="column">
         <Input
-          key="checks"
+          {...field('checks', one.checks.join('\n'))}
           label="Checks"
-          value={one.checks.join('\n')}
           placeholder="None: it stops when it thinks it is done"
           rows={Math.max(3, answerRows(one.checks.join('\n'), columns - 8, 10))}
-          {...field('checks')}
         />
         <Text dimColor>One a line. A separate grader holds the finished work to them.</Text>
       </Box>
-      <Input key="cap" label="Cap in dollars" value={String(one.cap)} {...field('cap')} />
+      <Input {...field('cap', String(one.cap))} label="Cap in dollars" />
       {agents.length + picked.length > 0 && (
         <Select
           key="agent"
@@ -701,7 +714,7 @@ async function dossierPage($: Engine, { ui, columns }: Shown) {
           label="Discard"
           dimColor
           onPress={async () => {
-            typed.clear()
+            clearTyped()
             await editDossier($, () => null)
             await go($, { at: 'station' })
           }}
@@ -817,14 +830,19 @@ async function watchPage($: Engine, { ui }: Shown) {
       <Text weight="bold" size="heading">Watch a session</Text>
       <Text dimColor>Any Managed Agents session on your account, whoever started it: read along, answer its approvals, send it messages.</Text>
       <Input
-        key="session"
+        key={fieldKey('session')}
         label="Session"
+        value={refused.get('session') ?? ''}
         placeholder="An id or a Console link"
         submitLabel="watch"
         onSubmit={async value => {
           const id = readSessionId(value)
-          if (id) follow(id)
-          else await tell($, 'That has no session id in it. One looks like sesn_01AbCdEf.', true)
+          if (id) {
+            refused.delete('session')
+            return follow(id)
+          }
+          enter('session', value)
+          await tell($, 'That has no session id in it. One looks like sesn_01AbCdEf.', true)
         }}
       />
       {list.map(session => (

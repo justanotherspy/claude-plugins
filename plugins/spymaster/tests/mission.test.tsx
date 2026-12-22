@@ -183,6 +183,40 @@ describe('sending', () => {
     expect(await ui.find({ key: 'halt' })).toBeTruthy()
   })
 
+  test('Enter walks through the brief, and a field keeps its text after it', async ($, on) => {
+    const it = world(on)
+    it.fork = () => JSON.stringify({ title: 'Port the docs', brief: 'Move docs/ to Astro.', checks: ['It builds.'] })
+    await begin($)
+    await type($, 'send port the docs')
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    // The terminal empties a field on Enter, so each has to come back as another element with its text.
+    const enter = async (text: string) => {
+      const key = it.focused.at(-1)!
+      await ui.input({ key, text, kind: 'submit' })
+      await it.pass(1)
+      expect(await ui.find({ key })).toBeUndefined()
+      return (await ui.find({ key: `${key.replace(/-\d+$/, '')}-${Number(/-(\d+)$/.exec(key)?.[1] ?? 0) + 1}` }))?.props['value']
+    }
+    await it.pass(1)
+    expect(it.focused.at(-1)).toBe('title')
+    expect(await enter('Port the docs')).toBe('Port the docs')
+    expect(it.focused.at(-1)).toBe('brief')
+    expect(await enter('  ')).toBe('')
+    expect(await ui.find({ text: 'The agent needs a brief' })).toBeTruthy()
+    expect(it.focused.at(-1)).toBe('brief-1')
+    expect(await enter('Move docs/ to Astro, all of it.')).toBe('Move docs/ to Astro, all of it.')
+    expect(await enter('- It builds.')).toBe('It builds.')
+    expect(await enter('lots')).toBe('lots')
+    expect(it.focused.at(-1)).toBe('cap-1')
+    expect(await enter('3')).toBe('3')
+    expect(it.focused.at(-1)).toBe('go')
+    await ui.press({ key: 'go' })
+    await it.pass(1)
+    const body = JSON.stringify(it.calls.find(call => call.method === 'POST' && call.url.endsWith('/v1/sessions'))!.body)
+    expect(body).toContain('all of it.')
+    expect(body).toContain('300')
+  })
+
   test('without a sign-in it says how to get one and keeps the dossier', async ($, on) => {
     const it = world(on, { env: {} })
     await begin($)
@@ -275,6 +309,30 @@ describe('with the station server', () => {
   })
 })
 
+describe('a new conversation in the same window', () => {
+  for (const reason of ['clear', 'resume'] as const) {
+    test(`missions carry on after a ${reason}`, async ($, on) => {
+      const it = world(on, { story: () => [speak(8000, 'Hello from the cloud.')] })
+      await begin($)
+      const ui = await sent($, it)
+      await $.session.end({ reason, sessionId: 'window-1', resume: { id: 'window-1' } } as unknown as Parameters<Engine['session']['end']>[0])
+      await it.pass(12)
+      expect(await ui.find({ text: 'Hello from the cloud.' })).toBeTruthy()
+    })
+  }
+
+  test('leaving lets another window have them at once', async ($, on) => {
+    const it = world(on)
+    await begin($)
+    await sent($, it)
+    await $.session.end({ reason: 'prompt_input_exit', sessionId: 'window-1', resume: { id: 'window-1' } } as unknown as Parameters<Engine['session']['end']>[0])
+    expect([...it.store.values()].map(({ value }) => (value as { at: number }).at)).toEqual([0])
+    const before = it.calls.length
+    await it.pass(10)
+    expect(it.calls.length).toBe(before)
+  })
+})
+
 describe('two windows', () => {
   test('one looks after a mission, and the other takes over when it goes quiet', async ($, on) => {
     const it = world(on, { story: () => [speak(1000, 'Hello from the cloud.')] })
@@ -290,7 +348,7 @@ describe('two windows', () => {
     expect(it.calls.length).toBe(before)
     await it.pass(20)
     expect(it.calls.length > before).toBe(true)
-    expect((it.store.get(key)!.value as { by: string }).by).toBe('window-1')
+    expect((it.store.get(key)!.value as { by: string }).by).toBe(other.by)
     expect(await ui.find({ text: 'Hello from the cloud.' })).toBeTruthy()
   })
 })
@@ -338,6 +396,20 @@ describe('without a panel', () => {
     expect((await type($, 'demo')).text).toContain('out on a rehearsal')
     await it.pass(12)
     expect((await type($, 'status')).text).toContain('Training mission (needs-you)')
+  })
+})
+
+describe('when a name is taken', () => {
+  test('the missions carry on, with a word only when there is no command at all', async ($, on) => {
+    const it = world(on, { env: {} })
+    it.taken = ['spy']
+    await begin($)
+    expect(it.toasts).toEqual([])
+    it.taken = ['spy', 'spymaster']
+    await begin($)
+    expect(it.toasts[0]).toContain('Spymaster has none')
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ text: 'The rehearsal shows the whole thing' })).toBeTruthy()
   })
 })
 

@@ -19,6 +19,24 @@ import { editDiffs, editDossier, editIsOpen, editPage, editRecruits, editRoster,
  */
 export const typed = new Map<string, string>()
 
+/** How often Enter was pressed in each field. */
+export const entered = new Map<string, number>()
+
+/** What was entered in a field and could not be used, to show again. */
+export const refused = new Map<string, string>()
+
+export function enter(field: string, unused?: string): void {
+  entered.set(field, (entered.get(field) ?? 0) + 1)
+  if (unused === undefined) refused.delete(field)
+  else refused.set(field, unused)
+}
+
+/** Lets go of what is in the fields of the dossier, once it is in the dossier or not wanted. */
+export function clearTyped(): void {
+  typed.clear()
+  refused.clear()
+}
+
 /** When each ask came on show, and what was last handed the keyboard. Both start over when the page changes. */
 export const shownAt = new Map<string, number>()
 export const lead = { last: '' }
@@ -69,7 +87,7 @@ export async function markRead($: Engine, id: string): Promise<void> {
 export async function openDossier($: Engine, task: string, agent?: { id: string; name: string }): Promise<void> {
   const taken = (await readMissions($)).map(mission => mission.codename)
   const hasCode = (await topOf(thisComputer($), where().root)) !== undefined
-  typed.clear()
+  clearTyped()
   await editDossier($, () => ({
     codename: pickCodename(Math.random, taken),
     title: '',
@@ -87,7 +105,7 @@ export async function writeBrief($: Engine, task: string): Promise<void> {
   const reply = await $.model.fork({ prompt: draftPrompt(task) })
   const draft = reply.isAnswered ? readDraft(reply.text) : undefined
   if (draft) {
-    typed.clear()
+    clearTyped()
     await editDossier($, one => one && { ...one, ...draft })
     return
   }
@@ -117,7 +135,7 @@ export async function foldDossier($: Engine): Promise<{ problem?: string }> {
   }
   await editDossier($, () => folded)
   if (cap === undefined) return { problem: `The cap has to be between $${LOWEST_CAP} and $${HIGHEST_CAP}.` }
-  typed.clear()
+  clearTyped()
   return folded.brief ? {} : { problem: 'The agent needs a brief. It has not seen this conversation.' }
 }
 
@@ -173,9 +191,10 @@ export async function decide($: Engine, id: string, ask: Ask, isAllowed: boolean
 /** Sends the answer on show, or what the person wrote in its place. */
 export async function sendAnswer($: Engine, id: string, ask: Ask): Promise<void> {
   const drafted = (await readReplies($))[ask.id]?.text ?? ''
-  const answer = typedOr(`answer:${ask.id}`, drafted).trim()
+  const answer = typedOr(`answer-${ask.id}`, drafted).trim()
   if (!answer) return void (await tell($, 'Write an answer first.', true))
-  typed.delete(`answer:${ask.id}`)
+  typed.delete(`answer-${ask.id}`)
+  refused.delete(`answer-${ask.id}`)
   await sendResult($, id, ask, answer)
 }
 

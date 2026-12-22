@@ -10,8 +10,8 @@ import type { Register } from 'claude-code'
 
 import { readCap } from '../lib/dossier.ts'
 import { describe, loadRecruits, loadSessions, openDossier, pickUp, readSessionId, sendTraining, show, watch } from './actions.ts'
-import { settings } from './cloud.ts'
-import { close, isMinded, later, open, start } from './desk.ts'
+import { settings, type Engine } from './cloud.ts'
+import { close, isMinded, later, open, settleIn, start } from './desk.ts'
 import { band, bandMission, panel } from './views.tsx'
 
 const HELP = `/spymaster                 open the station
@@ -21,6 +21,23 @@ const HELP = `/spymaster                 open the station
 /spymaster watch [session] follow any Managed Agents session on your account
 /spymaster status          the missions, as text`
 
+const SUMMARY = 'Send Claude agents on missions in the cloud and run them from a live panel'
+const HINT = '[send <task> | demo | recruit | watch | status]'
+
+/** Adds the command. A name another plugin holds must not stop the missions that are out. */
+async function enroll($: Engine): Promise<void> {
+  try {
+    await $.command.register({ name: 'spymaster', description: SUMMARY, argumentHint: HINT, aliases: ['spy'] })
+  } catch {
+    try {
+      // The short name may be the one that is taken.
+      await $.command.register({ name: 'spymaster', description: SUMMARY, argumentHint: HINT })
+    } catch {
+      $.ui.toast('Another command is called /spymaster, so Spymaster has none.')
+    }
+  }
+}
+
 export const register: Register = (on, options) => {
   settings.apiKey = typeof options.api_key === 'string' ? options.api_key.trim() : ''
   settings.model = typeof options.model === 'string' ? options.model : settings.model
@@ -28,18 +45,15 @@ export const register: Register = (on, options) => {
   settings.answersFreely = options.answers === 'send by itself'
 
   on('session.start', async ($, e, next) => {
-    await $.command.register({
-      name: 'spymaster',
-      description: 'Send Claude agents on missions in the cloud and run them from a live panel',
-      argumentHint: '[send <task> | demo | recruit | watch | status]',
-      aliases: ['spy'],
-    })
+    await enroll($)
     await open($, e.isInteractive !== false)
     return next(e)
   })
 
   on('session.end', async ($, e, next) => {
-    await close($)
+    // Another conversation takes over in this window, and no session.start comes for it.
+    if (e.reason === 'clear' || e.reason === 'resume') later($, () => settleIn($))
+    else await close($)
     return next(e)
   })
 

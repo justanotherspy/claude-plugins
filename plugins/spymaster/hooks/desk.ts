@@ -175,11 +175,17 @@ export async function forget($: Engine, id: string): Promise<void> {
 
 // ------------------------------------------------------------------ the clock
 
-/** Starts keeping missions current for this session. */
-export async function open($: Engine, isInteractive: boolean): Promise<void> {
-  self = await $.session.id()
+/** Notes which project this window is in. */
+export async function settleIn($: Engine): Promise<void> {
   root = await $.session.root()
   home = homeOf(root)
+}
+
+/** Starts keeping missions current in this window. */
+export async function open($: Engine, isInteractive: boolean): Promise<void> {
+  // Two windows may hold one conversation, so its id alone does not name this window.
+  self = `${await $.session.id()} ${await $.clock.now()}`
+  await settleIn($)
   isMinding = isInteractive
   // The pretend cloud is new, so its old missions have nowhere to come back from.
   await editMissions($, list => list.filter(mission => !mission.isTraining || training.sessions.has(mission.id)))

@@ -392,3 +392,14 @@ test('the small drawings keep their width', () => {
   assert.equal(answerRows('short', 80), 1)
   assert.equal(answerRows('x\n'.repeat(50), 80), 8)
 })
+
+describe('the plugin', () => {
+  test('has no skill that takes the name of its own command', () => {
+    const skills = new URL('../../skills/', import.meta.url)
+    for (const name of readdirSync(skills)) {
+      const [, given] = /^name: (.+)$/m.exec(readFileSync(new URL(`${name}/SKILL.md`, skills), 'utf8')) ?? []
+      assert.equal(given, name)
+      assert.notEqual(name, 'spymaster')
+    }
+  })
+})
