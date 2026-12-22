@@ -5,7 +5,7 @@
  */
 
 import type { Mission, MissionAsk as Ask, MissionGoal as Goal, MissionLine as Line, MissionStatus as Status } from '../types/index.d.ts'
-import { cents, type AgentEvent, type Session } from './wire.ts'
+import { cents, text, type AgentEvent, type Api, type OutgoingEvent, type Session } from './wire.ts'
 
 export type { Ask, Goal, Line, Mission, Status }
 
@@ -16,21 +16,28 @@ const KEEP_BEATS = 240
 const KEEP_SEEN = 300
 const LONGEST_LINE = 400
 const LONGEST_REPORT = 12_000
+const LONGEST_TITLE = 120
+/** Asks an agent to stop the workflow runs an interrupt leaves going. */
+export const STOP_RUNS = 'The person who sent you has stopped this mission. Stop all of your workflow runs now, then end your turn.'
+
 /** How far before the last event a read starts, for events that settle late. */
 const OVERLAP_MS = 10_000
 
 export function newMission(
   session: Session,
-  about: { codename: string; agentName?: string; home?: string; isTraining?: boolean; now: number },
+  about: { codename: string; agentName?: string; home?: string; root?: string; isTraining?: boolean; now: number },
 ): Mission {
   const cap = session.budget ? cents(session.budget.max_list_cost) : undefined
   return {
     id: session.id,
     codename: about.codename,
-    title: session.title ?? 'Untitled session',
+    title: clip(session.title ?? 'Untitled session', LONGEST_TITLE),
     agentId: session.agent.id,
     agentName: about.agentName ?? session.agent.name ?? 'agent',
     home: about.home ?? session.metadata['spymaster_home'] ?? '',
+    ...(about.root === undefined ? {} : { root: about.root }),
+    // A colleague's mission on the same account is not this person's to answer.
+    ...(session.metadata['spymaster'] === '1' && about.home !== undefined && session.metadata['spymaster_home'] === about.home ? { isOurs: true } : {}),
     startedAt: Date.parse(session.created_at) || about.now,
     status: session.status === 'terminated' ? 'failed' : session.status === 'idle' ? 'done' : 'running',
     spentCents: cents(session.usage?.list_cost),
@@ -53,9 +60,12 @@ export function readFrom(mission: Mission): string | undefined {
   return Number.isNaN(at) ? undefined : new Date(at - OVERLAP_MS).toISOString()
 }
 
+/** What tells an event from the others. An interrupt can come without an id. */
+const markOf = (event: AgentEvent): string => event.id || `${event.type} ${event.processed_at ?? ''}`
+
 export function applyAll(mission: Mission, events: AgentEvent[], now: number): Mission {
   const known = new Set(mission.seen)
-  const fresh = events.filter(event => !known.has(event.id) && (known.add(event.id), true))
+  const fresh = events.filter(event => !known.has(markOf(event)) && (known.add(markOf(event)), true))
   return fresh.length ? fresh.reduce((state, event) => apply(state, event, now), mission) : mission
 }
 
@@ -66,7 +76,7 @@ function apply(before: Mission, event: AgentEvent, now: number): Mission {
     log: [...before.log],
     asks: [...before.asks],
     beats: [...before.beats, at].slice(-KEEP_BEATS),
-    seen: [...before.seen, event.id].slice(-KEEP_SEEN),
+    seen: [...before.seen, markOf(event)].slice(-KEEP_SEEN),
     ...(event.processed_at && (!before.cursor || event.processed_at > before.cursor) ? { cursor: event.processed_at } : {}),
   }
   const note = (kind: Line['kind'], value: string) => {
@@ -102,7 +112,10 @@ function apply(before: Mission, event: AgentEvent, now: number): Mission {
       const tool = clip(event.type === 'agent.mcp_tool_use' ? `${String(event['mcp_server_name'])}: ${name}` : name, 120)
       const input = asRecord(event['input'])
       note('do', describe(tool, input))
-      if (event['evaluated_permission'] === 'ask') wait({ id: event.id, at, kind: 'approve', tool, detail: detail(input) })
+      if (event['evaluated_permission'] === 'ask') {
+        const isBuiltIn = event.type === 'agent.tool_use'
+        wait({ id: event.id, at, kind: 'approve', tool, detail: detail(input, isBuiltIn), ...(isBuiltIn ? {} : { isOutside: true }) })
+      }
       if (event['evaluated_permission'] === 'deny') note('bad', 'The cloud refused that one.')
       break
     }
@@ -111,7 +124,7 @@ function apply(before: Mission, event: AgentEvent, now: number): Mission {
       const input = asRecord(event['input'])
       if (event['evaluated_permission'] === 'deny') break
       if (event['evaluated_permission'] === 'ask') {
-        wait({ id: event.id, at, kind: 'approve', tool: name, detail: detail(input), custom: { name, input } })
+        wait({ id: event.id, at, kind: 'approve', tool: name, detail: detail(input), isOutside: true, custom: { name, input } })
         break
       }
       const ask = readAsk(event.id, at, name, input)
@@ -144,10 +157,20 @@ function apply(before: Mission, event: AgentEvent, now: number): Mission {
       note('home', firstLine(readText(event['content'])))
       break
     case 'user.message':
+      if (readText(event['content']) === STOP_RUNS) {
+        note('you', 'Told it to stop its team.')
+        break
+      }
       note('you', firstLine(readText(event['content'])))
+      delete mission.isStopping
       break
     case 'user.interrupt':
       note('you', 'Stopped the agent.')
+      if (mission.runs.length) {
+        // It ends the agent's turn, and none of the teams it has at work.
+        mission.isStopping = true
+        break
+      }
       mission.asks = []
       mission.reason = 'You stopped it.'
       mission.status = 'stopped'
@@ -174,10 +197,12 @@ function apply(before: Mission, event: AgentEvent, now: number): Mission {
       break
     }
     case 'session.status_running':
-      // A mission stopped from here stays stopped until it is sent on again.
+      if (isOver(before)) {
+        sendOn(mission)
+        // It woke to hear that its team was stopped.
+        if (before.isStopping) mission.isStopping = true
+      }
       mission.status = mission.asks.length ? 'needs-you' : 'running'
-      delete mission.endedAt
-      delete mission.reason
       break
     case 'session.status_idle': {
       const why = asRecord(event['stop_reason'])['type']
@@ -185,7 +210,7 @@ function apply(before: Mission, event: AgentEvent, now: number): Mission {
       else if (why === 'retries_exhausted') finish('failed', 'The model kept failing, so the agent gave up.')
       else if (why === 'budget_reached') finish('capped', 'It reached its spending cap.')
       else if (why === 'refusal') finish('failed', 'The model declined to go on.')
-      else if (before.status === 'stopped') finish('stopped', 'You stopped it.')
+      else if (before.status === 'stopped' || (mission.isStopping && !mission.runs.length)) finish('stopped', 'You stopped it.')
       else if (mission.runs.length) mission.status = 'running'
       else finish('done', endOfGoal(mission.goal))
       break
@@ -212,7 +237,7 @@ function apply(before: Mission, event: AgentEvent, now: number): Mission {
     }
     case 'session.updated':
       if ('budget' in event) readCap(mission, event['budget'])
-      if (typeof event['title'] === 'string') mission.title = event['title']
+      if (typeof event['title'] === 'string') mission.title = clip(event['title'], LONGEST_TITLE)
       break
     case 'session.thread_created':
       note('note', `Brought in another agent${event['agent_name'] ? `: ${String(event['agent_name'])}` : ''}.`)
@@ -238,10 +263,51 @@ function apply(before: Mission, event: AgentEvent, now: number): Mission {
       mission.runs = mission.runs.filter(other => other !== run)
       const how = asRecord(event['result'])['type']
       note(how === 'error' ? 'bad' : 'note', `The team on "${run?.name ?? 'a workflow'}" ${how === 'completed' ? 'finished' : how === 'error' ? 'hit an error' : 'was stopped'}.`)
+      // Once it is told to stop, the agent may get no turn of its own to end.
+      if (mission.isStopping && !mission.runs.length) finish('stopped', 'You stopped it.')
       break
     }
   }
   return mission
+}
+
+/** Lets go of how a mission ended, and of what it left, since it is about to leave more. */
+function sendOn(mission: Mission): void {
+  delete mission.endedAt
+  delete mission.reason
+  delete mission.isRead
+  delete mission.isStopping
+  delete mission.files
+  delete mission.haul
+}
+
+/** A finished mission that was sent on again, ahead of the API saying so. */
+export function resume(before: Mission): Mission {
+  const mission: Mission = { ...before, status: before.asks.length ? 'needs-you' : 'running' }
+  if (isOver(before)) sendOn(mission)
+  return mission
+}
+
+/** A mission as it was before any of its events were read. */
+export function startOver({ isGone: _isGone, cursor: _cursor, goal: _goal, ...before }: Mission): Mission {
+  const mission: Mission = { ...before, status: 'running', log: [], beats: [], asks: [], runs: [], seen: [], settled: [] }
+  sendOn(mission)
+  return mission
+}
+
+/** What turns an ask down, for a reason the agent hears. */
+export const turnDown = (ask: Ask, why: string): OutgoingEvent =>
+  ask.kind === 'approve'
+    ? { type: 'user.tool_confirmation', tool_use_id: ask.id, result: 'deny', deny_message: why }
+    : { type: 'user.custom_tool_result', custom_tool_use_id: ask.id, content: text(why), is_error: true }
+
+/** Stops the agent, and the teams that an interrupt would leave at work. */
+export async function stopWork(api: Api, mission: Mission): Promise<void> {
+  await api.send(mission.id, [{ type: 'user.interrupt' }])
+  if (!mission.runs.length) return
+  // A team ends when the agent ends it, and the agent hears nothing while a call waits for an answer.
+  for (const ask of mission.asks) await api.send(mission.id, [turnDown(ask, 'The person who sent you has stopped this mission.')]).catch(() => {})
+  await api.send(mission.id, [{ type: 'user.message', content: text(STOP_RUNS) }])
 }
 
 /** Marks an ask answered from here, ahead of the API echoing the answer. */
@@ -269,7 +335,7 @@ export function unsettle(mission: Mission, ask: Ask): Mission {
 export function applySession(mission: Mission, session: Session): Mission {
   const next = {
     ...mission,
-    title: session.title ?? mission.title,
+    title: session.title ? clip(session.title, LONGEST_TITLE) : mission.title,
     spentCents: Math.max(mission.spentCents, cents(session.usage?.list_cost)),
     activeSeconds: Math.max(mission.activeSeconds, session.usage?.active_seconds ?? 0),
   }
@@ -281,6 +347,16 @@ function readCap(mission: Mission, budget: unknown): void {
   const limit = asRecord(budget)['max_list_cost']
   if (limit) mission.capCents = cents(limit as Parameters<typeof cents>[0])
   else if (budget === null) delete mission.capCents
+}
+
+/** How a mission stands, in words for a person. */
+export const STANDING: Record<Status, string> = {
+  running: 'working',
+  'needs-you': 'needs an answer',
+  done: 'back',
+  stopped: 'stopped',
+  capped: 'at its cap',
+  failed: 'failed',
 }
 
 export const isOver = (mission: Mission): boolean => mission.status !== 'running' && mission.status !== 'needs-you'
@@ -313,7 +389,7 @@ function readAsk(id: string, at: number, name: string, input: Record<string, unk
 export function say(ask: Ask): string {
   switch (ask.kind) {
     case 'approve':
-      return `Wants to run ${ask.tool}${ask.detail ? `: ${ask.detail}` : ''}`
+      return `Wants to run ${ask.tool}${brief(ask.detail)}`
     case 'question-for-session':
       return `Asks this session: ${ask.question}`
     case 'question-for-you':
@@ -321,9 +397,11 @@ export function say(ask: Ask): string {
     case 'file':
       return `Wants a file from your computer: ${ask.path}${ask.why ? ` (${ask.why})` : ''}`
     case 'foreign':
-      return `Called its own tool ${ask.tool}${ask.detail ? `: ${ask.detail}` : ''}`
+      return `Called its own tool ${ask.tool}${brief(ask.detail)}`
   }
 }
+
+const brief = (words: string): string => (words ? `: ${clip(firstLine(words), 200)}${words.trim().includes('\n') ? ' …' : ''}` : '')
 
 function describe(tool: string, input: Record<string, unknown>): string {
   const path = String(input['file_path'] ?? input['path'] ?? '')
@@ -348,9 +426,22 @@ function describe(tool: string, input: Record<string, unknown>): string {
   }
 }
 
-function detail(input: Record<string, unknown>): string {
-  const main = input['command'] ?? input['file_path'] ?? input['url'] ?? input['query'] ?? input['pattern']
-  return clip(typeof main === 'string' ? main : JSON.stringify(input), 600)
+const LONGEST_DETAIL = 4000
+
+/**
+ * All of what a tool was given, for the person who decides on it. One value
+ * stands alone only where it is the whole of a built-in tool's input, since an
+ * agent picks the names and could add a harmless one to hide the rest.
+ */
+function detail(input: Record<string, unknown>, isBuiltIn = false): string {
+  const [only, ...rest] = Object.entries(input)
+  const whole = isBuiltIn && only && !rest.length && typeof only[1] === 'string' ? only[1] : JSON.stringify(input, null, 2)
+  const more = Array.from(whole).length - LONGEST_DETAIL
+  return [
+    clip(whole, LONGEST_DETAIL),
+    ...(more > 0 ? [`(${more} more characters are not shown here. The Console has all of it.)`] : []),
+    ...(hidesText(whole) ? ['(Characters that do not show, or that turn text around, were left out.)'] : []),
+  ].join('\n')
 }
 
 export const asRecord = (value: unknown): Record<string, unknown> =>
@@ -376,6 +467,9 @@ export function clip(value: string, most: number): string {
 
 // eslint-disable-next-line no-control-regex
 const UNSHOWABLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g
+
+/** Whether `clip` takes out more than the line endings Windows uses. */
+export const hidesText = (value: string): boolean => value.replace(/\r/g, '').search(UNSHOWABLE) >= 0
 
 export const money = (amount: number): string => `$${(amount / 100).toFixed(2)}`
 

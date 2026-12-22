@@ -29,7 +29,7 @@ export async function startFakeApi(options: Partial<TrainingOptions> & { port?: 
     if (!headers['anthropic-beta']?.includes(API_BETA)) return refuse(400, 'anthropic-beta: managed agents is missing')
 
     const answer = await cloud.wire({
-      method: request.method as 'GET' | 'POST',
+      method: request.method as 'GET' | 'POST' | 'DELETE',
       url: request.url!,
       headers,
       ...(body.length ? { body: isForm ? { base64: body.toString('base64') } : body.toString() } : {}),

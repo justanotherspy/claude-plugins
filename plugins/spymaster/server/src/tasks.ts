@@ -7,11 +7,11 @@
  * https://modelcontextprotocol.io/extensions/tasks
  */
 
-import { inputRequired, inputResponse, ProtocolError, ProtocolErrorCode, type InputRequests, type InputResponses } from '@modelcontextprotocol/server'
-import type { CreateTaskParams, DetailedTask, Task, TaskStore } from '@modelcontextprotocol/server/ext/tasks'
+import { inputRequired, inputResponse, type InputRequests, type InputResponses } from '@modelcontextprotocol/server'
+import type { CreateTaskParams, DetailedTask, Task, TaskAccess, TaskStore } from '@modelcontextprotocol/server/ext/tasks'
 
-import { hideKeys, readHomeFile, type HomeFile } from '../../lib/home.ts'
-import { asRecord, clip, firstLine, isOver, type Ask, type Mission } from '../../lib/mission.ts'
+import { readHomeFile, type HomeFile } from '../../lib/home.ts'
+import { asRecord, clip, firstLine, isOver, turnDown, type Ask, type Mission } from '../../lib/mission.ts'
 import { explain, text, type OutgoingEvent } from '../../lib/wire.ts'
 import { NotFound, type Fleet } from './fleet.ts'
 import { outcome, waitingFor } from './words.ts'
@@ -19,12 +19,17 @@ import { outcome, waitingFor } from './words.ts'
 export const POLL_MS = 10_000
 /** Claude Code takes at most this many questions from one task. */
 const MOST_QUESTIONS = 16
+/**
+ * The principal of a client that can show forms. A task store hears nothing
+ * else of a request, and a task that outlived this server has to learn it anew.
+ */
+export const SHOWS_FORMS = 'shows-forms'
 
 type Watched = {
   createdAt: string
   changedAt: string
   shown?: string
-  /** Whether questions may go to the person as forms from here. */
+  /** Whether the client can show a form. */
   canAsk: boolean
   /** Questions put to the person, by key. A key is used once. */
   asked: Map<string, { ask: Ask; isAnswered: boolean }>
@@ -67,9 +72,10 @@ export function missionTasks(fleet: Fleet, now: () => number = Date.now): TaskSt
       if (!open && one.asked.size >= MOST_QUESTIONS) continue
       let file: HomeFile | undefined
       if (ask.kind === 'file') {
-        file = await readHomeFile(fleet.computer, fleet.settings.root, ask.path)
+        file = await fileFor(mission, ask.path)
         if ('refusal' in file) {
-          await fleet.answer(mission.id, ask, result(ask, file.refusal, true))
+          // If this does not get through, the next look tries again.
+          await fleet.answer(mission.id, ask, turnDown(ask, file.refusal)).catch(() => {})
           continue
         }
       }
@@ -80,39 +86,48 @@ export function missionTasks(fleet: Fleet, now: () => number = Date.now): TaskSt
     return requests
   }
 
+  /** A mission by its task's id, which says enough for a task of an earlier run of this server. */
+  async function missionOf(id: string, maxAgeMs?: number): Promise<Mission | undefined> {
+    if (!watched.has(id) && !/^(sesn|session)_\w+$/.test(id)) return undefined
+    try {
+      return await fleet.look(id, maxAgeMs)
+    } catch (error) {
+      if (error instanceof NotFound) return undefined
+      throw error
+    }
+  }
+
   return {
     async create({ context, clientCapabilities }: CreateTaskParams): Promise<Task> {
-      const mission = await fleet.look(String(context?.['mission']))
-      const one = stateOf(mission.id)
-      one.canAsk = context?.['usesPanel'] !== true && showsForms(clientCapabilities)
+      // It is out and paid for, so nothing after that may fail the call: this reads no more than is known.
+      const mission = await fleet.look(String(context?.['mission']), Infinity)
+      stateOf(mission.id).canAsk = showsForms(clientCapabilities)
       return { ...present(mission.id, `${mission.codename} is on its way: ${mission.title}`), status: 'working' }
     },
 
-    async get(id): Promise<DetailedTask | undefined> {
-      if (!watched.has(id) && !/^(sesn|session)_\w+$/.test(id)) return undefined
-      let mission: Mission
+    async get(id, access?: TaskAccess): Promise<DetailedTask | undefined> {
+      let mission: Mission | undefined
       try {
-        mission = await fleet.look(id, POLL_MS / 4)
+        mission = await missionOf(id, POLL_MS / 4)
       } catch (error) {
-        if (error instanceof NotFound) return undefined
         // The mission goes on without us. The next read may get through.
         return { ...present(id, `Lost touch, and trying again. ${explain(error)}`), status: 'working' }
       }
+      if (!mission) return undefined
       const one = stateOf(id)
+      one.canAsk ||= access?.principal === SHOWS_FORMS
       const { codename } = mission
       if (isOver(mission)) {
-        if (!mission.haul && mission.status !== 'stopped') {
-          const isHome = fleet.bring(id).then(() => true, () => true)
-          if (!(await Promise.race([isHome, soon()]))) return { ...present(id, `${codename} is back. Bringing its files home.`), status: 'working' }
-          mission = await fleet.look(id)
-        }
+        const isHome = fleet.bring(id).then(() => true, () => true)
+        if (!(await Promise.race([isHome, soon()]))) return { ...present(id, `${codename} is back. Bringing its files home.`), status: 'working' }
+        mission = await fleet.look(id, Infinity)
         return {
           ...present(id, `${codename}: ${mission.reason ?? 'finished'}`),
           status: 'completed',
           result: { content: text(outcome(mission, now())), ...(mission.status === 'failed' ? { isError: true } : {}) },
         }
       }
-      if (mission.asks.length && one.canAsk) {
+      if (mission.asks.length && one.canAsk && !fleet.isOnPanel(id)) {
         const requests = await questions(mission, one)
         if (Object.keys(requests).length) {
           return { ...present(id, `${codename} is waiting for ${waitingFor(mission.asks[0]!)}`), status: 'input_required', inputRequests: requests }
@@ -120,52 +135,56 @@ export function missionTasks(fleet: Fleet, now: () => number = Date.now): TaskSt
       }
       const [ask] = mission.asks
       const step = mission.log.at(-1)?.text
-      return { ...present(id, ask ? `${codename} is waiting for ${waitingFor(ask)}` : `${codename}${step ? `: ${firstLine(step)}` : ' is on its way'}`), status: 'working' }
+      const isForClaude = ask?.kind === 'question-for-session' && !fleet.isOnPanel(id)
+      return { ...present(id, ask ? `${codename} is waiting for ${waitingFor(ask)}${isForClaude ? `, which Claude can give with message_mission (question_id ${ask.id})` : ''}` : `${codename}${step ? `: ${firstLine(step)}` : ' is on its way'}`), status: 'working' }
     },
 
     async update(id, responses: InputResponses): Promise<boolean> {
-      const one = watched.get(id)
-      if (!one) return false
-      const answers = Object.keys(responses).map(key => {
-        const asked = one.asked.get(key)
-        if (!asked || asked.isAnswered) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `No question ${clip(key, 80)} is open.`)
-        return { asked, event: read(asked.ask, responses, key) }
-      })
-      for (const { asked, event } of answers) {
-        asked.isAnswered = true
+      const mission = await missionOf(id)
+      if (!mission) return false
+      const one = stateOf(id)
+      for (const key of Object.keys(responses)) {
+        // A question an earlier run of this server asked has the ask's own id for its key.
+        const ask = mission.asks.find(other => other.id === key)
+        const asked = one.asked.get(key) ?? (ask && { ask, isAnswered: false })
+        // Answered twice, or never asked: there is nothing to do, and the rest still counts.
+        if (!asked || asked.isAnswered) continue
+        const event = read(asked.ask, responses, key)
+        one.asked.set(key, { ...asked, isAnswered: true })
         if (event === 'pass') {
           one.passed.add(asked.ask.id)
           continue
         }
         // The file is read again, since it may have changed while the person was looking.
-        const send = event === 'file' ? await fileAnswer(asked.ask) : event
-        await fleet.answer(id, asked.ask, send)
+        const send = event === 'file' ? await fileAnswer(mission, asked.ask) : event
+        // An answer that is lost leaves the ask open, and it is put to the person again under a new key.
+        await fleet.answer(id, asked.ask, send).catch(() => {})
       }
       return true
     },
 
     async cancel(id): Promise<boolean> {
-      if (!watched.has(id)) return false
-      if (!isOver(await fleet.look(id))) await fleet.stop(id)
+      const mission = await missionOf(id)
+      if (!mission) return false
+      if (!isOver(mission)) await fleet.stop(id)
       return true
     },
   }
 
-  async function fileAnswer(ask: Ask): Promise<OutgoingEvent> {
-    const file = ask.kind === 'file' ? await readHomeFile(fleet.computer, fleet.settings.root, ask.path) : { refusal: 'That is not a file.' }
-    return 'refusal' in file ? result(ask, file.refusal, true) : result(ask, file.text)
+  function fileFor(mission: Mission, path: string): Promise<HomeFile> {
+    return readHomeFile(fleet.computer, mission.root ?? fleet.settings.root, path)
+  }
+
+  async function fileAnswer(mission: Mission, ask: Ask): Promise<OutgoingEvent> {
+    const file = ask.kind === 'file' ? await fileFor(mission, ask.path) : { refusal: 'That is not a file.' }
+    return 'refusal' in file ? turnDown(ask, file.refusal) : result(ask, file.text)
   }
 }
 
 /** Long enough for small files to come home within one read of the task. */
 const soon = () => new Promise<false>(resolve => setTimeout(() => resolve(false), 5_000).unref())
 
-const result = (ask: Ask, words: string, isError = false): OutgoingEvent => ({
-  type: 'user.custom_tool_result',
-  custom_tool_use_id: ask.id,
-  content: text(words || '(empty)'),
-  ...(isError ? { is_error: true } : {}),
-})
+const result = (ask: Ask, words: string): OutgoingEvent => ({ type: 'user.custom_tool_result', custom_tool_use_id: ask.id, content: text(words || '(empty)') })
 
 const PREVIEW = 600
 
@@ -181,11 +200,11 @@ function form(mission: Mission, ask: Ask, file?: HomeFile) {
 
   switch (ask.kind) {
     case 'approve':
-      return show(`${who} wants to run ${ask.tool} in its container:\n\n${ask.detail}`, { decision: pick('Allow it?', ALLOW, REFUSE) }, ['decision'])
+      return show(`${who} wants to ${ask.isOutside ? `use ${ask.tool}, which works outside its container, with` : `run ${ask.tool} in its container`}:\n\n${ask.detail}`, { decision: pick('Allow it?', ALLOW, REFUSE) }, ['decision'])
     case 'file': {
       const found = file && 'text' in file ? file : { text: '', isIgnored: false }
       return show(
-        `${who} wants to read ${ask.path} from your computer. Its reason: ${ask.why || 'none given'}\n\nThe file starts:\n${clip(found.text, PREVIEW)}${found.isIgnored ? '\n\nGit ignores this file, so check that nothing in it is private.' : ''}`,
+        `${who} wants to read ${ask.path} from your computer. Its reason: ${ask.why || 'none given'}\n\nThe file starts:\n${clip(found.text, PREVIEW)}${more(found.text)}${found.isIgnored ? '\n\nGit ignores this file, so check that nothing in it is private.' : ''}`,
         { decision: pick('Send it?', SEND, KEEP) },
         ['decision'],
       )
@@ -199,10 +218,15 @@ function form(mission: Mission, ask: Ask, file?: HomeFile) {
         ask.choices.length > 1 ? ['choice'] : ['answer'],
       )
     case 'question-for-session':
-      return show(`${who} asks about this project: ${ask.question}\n\nLeave the answer empty to let Claude answer it.`, { answer: field('Your answer') }, [])
+      return show(`${who} asks about this project: ${ask.question}\n\nTo have Claude answer it, leave this empty and ask Claude to: nothing tells it by itself.`, { answer: field('Your answer') }, [])
     case 'foreign':
       return show(`${who} called ${ask.tool}, a tool of its own that Spymaster cannot run. Its input:\n\n${ask.detail}`, { answer: field('What the tool should return') }, [])
   }
+}
+
+const more = (text: string): string => {
+  const left = Array.from(text).length - PREVIEW
+  return left > 0 ? `\n\n(${left} more characters are not shown here.)` : ''
 }
 
 const ALLOW = 'Allow'
@@ -215,14 +239,14 @@ const OTHER = 'Something else'
 function read(ask: Ask, responses: InputResponses, key: string): OutgoingEvent | 'pass' | 'file' {
   const response = inputResponse(responses, key)
   const filled = response.kind === 'elicit' && response.action === 'accept' ? asRecord(response.content) : {}
-  const said = (name: string) => (typeof filled[name] === 'string' ? hideKeys((filled[name] as string).trim()) : '')
+  const said = (name: string) => (typeof filled[name] === 'string' ? (filled[name] as string).trim() : '')
   switch (ask.kind) {
     case 'approve':
       return said('decision') === ALLOW
         ? { type: 'user.tool_confirmation', tool_use_id: ask.id, result: 'allow' }
-        : { type: 'user.tool_confirmation', tool_use_id: ask.id, result: 'deny', deny_message: 'The person who sent you said no to this. Carry on without it, or ask them why.' }
+        : turnDown(ask, 'The person who sent you said no to this. Carry on without it, or ask them why.')
     case 'file':
-      return said('decision') === SEND ? 'file' : result(ask, 'The person kept that file at home. Carry on without it.', true)
+      return said('decision') === SEND ? 'file' : turnDown(ask, 'The person kept that file at home. Carry on without it.')
     case 'question-for-you': {
       const choice = said('choice')
       const answer = [choice === OTHER ? '' : choice, said('answer')].filter(Boolean).join('. ')

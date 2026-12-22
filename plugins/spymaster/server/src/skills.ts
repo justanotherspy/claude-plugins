@@ -10,7 +10,7 @@ import { skillEntry, SkillsExtension, type Skill } from '@modelcontextprotocol/s
 
 import { slug } from '../../lib/dossier.ts'
 import { clip } from '../../lib/mission.ts'
-import { SUBAGENT } from '../../lib/recruit.ts'
+import { personalOf, SUBAGENT } from '../../lib/recruit.ts'
 import type { Agent } from '../../lib/wire.ts'
 import type { Fleet } from './fleet.ts'
 
@@ -44,16 +44,17 @@ What it is for, as its author put it: ${JSON.stringify(flat(agent.description ??
   }
 }
 
-export function agentSkills(fleet: Fleet, now: () => number = Date.now): SkillsExtension {
+export function agentSkills(fleet: Fleet, now: () => number = Date.now): { extension: SkillsExtension; forget: () => void } {
   type Kept = { at: number; skills: Map<string, { entry: Skill; content: string }> }
   let kept: Promise<Kept> | undefined
 
   async function load(): Promise<Kept> {
     const skills: Kept['skills'] = new Map()
+    const { home, owner } = fleet.settings
     try {
       const agents = (await fleet.account.agents()).filter(agent => {
         const mark = agent.metadata[SUBAGENT]
-        return !agent.archived_at && mark !== undefined && (mark.startsWith(`${fleet.settings.home}/`) || mark.startsWith('personal/'))
+        return !agent.archived_at && mark !== undefined && (mark.startsWith(`${home}/`) || mark.startsWith(`${personalOf(owner)}/`))
       })
       for (const agent of agents.slice(0, MOST_SKILLS)) {
         const { path, content } = skillFor(agent)
@@ -75,7 +76,7 @@ export function agentSkills(fleet: Fleet, now: () => number = Date.now): SkillsE
     return (await kept).skills
   }
 
-  return new SkillsExtension({
+  const extension = new SkillsExtension({
     baseUri: BASE,
     source: {
       list: async () => ({ skills: [...(await current()).values()].map(({ entry }) => entry) }),
@@ -86,4 +87,6 @@ export function agentSkills(fleet: Fleet, now: () => number = Date.now): SkillsE
       },
     },
   })
+  /** Reads the account again the next time, for an agent that was just put there. */
+  return { extension, forget: () => void (kept = undefined) }
 }

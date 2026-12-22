@@ -13,9 +13,9 @@ const STATION: SpymasterPage = { at: 'station' }
 
 // A `shape` tag changes with the fields of its value: it turns away what an
 // earlier version of the mod left behind in a session that is still open.
-const missions = atom({ plugin: 'spymaster', key: 'missions' } as const, [], { shape: 'missions-1' })
-const page = atom({ plugin: 'spymaster', key: 'page' } as const, STATION, { shape: 'page-2' })
-const dossier = atom({ plugin: 'spymaster', key: 'dossier' } as const, null, { shape: 'dossier-1' })
+const missions = atom({ plugin: 'spymaster', key: 'missions' } as const, [], { shape: 'missions-2' })
+const page = atom({ plugin: 'spymaster', key: 'page' } as const, STATION, { shape: 'page-3' })
+const dossier = atom({ plugin: 'spymaster', key: 'dossier' } as const, null, { shape: 'dossier-2' })
 const replies = atom({ plugin: 'spymaster', key: 'replies' } as const, {}, { shape: 'replies-1' })
 const diffs = atom({ plugin: 'spymaster', key: 'diffs' } as const, [], { shape: 'diffs-1' })
 const recruits = atom({ plugin: 'spymaster', key: 'recruits' } as const, [], { shape: 'recruits-1' })

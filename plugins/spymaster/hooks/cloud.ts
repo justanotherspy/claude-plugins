@@ -19,7 +19,7 @@ const TOKEN_MS = 5 * 60_000
 let token: { value: string; until: number } | undefined
 
 export const HOW_TO_SIGN_IN =
-  'Spymaster needs a Claude API sign-in to reach the cloud. Run `ant auth login`, or set ANTHROPIC_API_KEY before you start Claude Code, or put a key in the plugin\'s options. `/spymaster demo` works without one.'
+  'Spymaster needs a Claude API sign-in to reach the cloud. Run `ant auth login`, or set SPYMASTER_API_KEY before you start Claude Code, or put a key in the plugin\'s options. `/spymaster demo` works without one.'
 
 export class SignInNeeded extends Error {
   constructor() {
@@ -28,7 +28,7 @@ export class SignInNeeded extends Error {
 }
 
 async function credential($: Engine): Promise<Credential> {
-  const key = settings.apiKey || (await $.env.get('SPYMASTER_API_KEY')) || (await $.env.get('ANTHROPIC_API_KEY'))
+  const key = (settings.apiKey || (await $.env.get('SPYMASTER_API_KEY')) || (await $.env.get('ANTHROPIC_API_KEY')))?.trim()
   if (key) return { kind: 'key', value: key }
   const at = await $.clock.now()
   if (token && token.until > at) return { kind: 'token', value: token.value }
@@ -87,7 +87,11 @@ export function thisComputer($: Engine): Computer {
     exists: path => $.fs.exists(path),
     copy: (from, to) => $.fs.copy(from, to),
     write: async (path, contents) => {
-      await $.fs.write(path, typeof contents === 'string' ? contents : { base64: toBase64(contents) })
+      // What has the name goes first, so that a link there is replaced and never written through.
+      const isThere = await $.fs.stat(path).then(() => true, () => false)
+      if (isThere) await $.fs.remove(path)
+      const { isSet } = await $.fs.write(path, typeof contents === 'string' ? contents : { base64: toBase64(contents) }, { ifVersion: 0 })
+      if (!isSet) throw new Error(`Something else wrote ${path} at the same moment. Try again.`)
     },
     size: async path => (await $.fs.stat(path)).size,
     look: async path => {

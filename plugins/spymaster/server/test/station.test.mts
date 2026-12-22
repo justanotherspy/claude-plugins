@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -13,7 +13,8 @@ import { SkillsClient } from '@modelcontextprotocol/client/ext/skills'
 import { TasksClientExtension, type InputRequests, type InputResponses } from '@modelcontextprotocol/client/ext/tasks'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 
-import type { TrainingOptions } from '../../lib/training.ts'
+import { SUBAGENT } from '../../lib/recruit.ts'
+import { speak, type TrainingOptions } from '../../lib/training.ts'
 import { startFakeApi } from './fake-api.ts'
 
 const STATION = join(import.meta.dirname, '../station.mjs')
@@ -42,9 +43,11 @@ async function open(options: {
   isOld?: boolean
   env?: Record<string, string>
   cloud?: Partial<TrainingOptions>
+  /** The project and the account of an earlier one, for a server that starts again. */
+  like?: { root: string; api: Awaited<ReturnType<typeof startFakeApi>> }
 } = {}) {
-  const root = project()
-  const api = await startFakeApi({ key: 'test-key', speed: 40, ...options.cloud })
+  const root = options.like?.root ?? project()
+  const api = options.like?.api ?? (await startFakeApi({ key: 'test-key', speed: 40, ...options.cloud }))
   const tasks = new TasksClientExtension()
   const events = new EventsClientExtension()
   const capabilities: ClientCapabilities = options.form ? { elicitation: { form: {} } } : {}
@@ -96,6 +99,8 @@ async function follow(tasks: TasksClientExtension, id: string, fill: (form: Form
   }
 }
 
+/** For the clients that show no forms. */
+const NO_CONFIRM = { SPYMASTER_OPTION_CONFIRM: 'false' }
 const wordsOf = (result: CallToolResult): string => result.content.map(block => (block.type === 'text' ? block.text : '')).join('\n')
 const BRIEF = { title: 'Handle quoted commas', brief: 'Make parse() keep quoted commas together.', checks: ['The tests pass.'] }
 const send = (path: { api: Awaited<ReturnType<typeof startFakeApi>> }) => JSON.parse(path.api.requests.find(one => one.method === 'POST' && one.path === '/v1/sessions')!.body) as Record<string, any>
@@ -133,7 +138,7 @@ test('a mission as a task: the person sets the cap, answers its questions, and t
   assert.equal(done.status, 'completed')
   const words = done.words
   assert.match(words, /Finished, \$0\.\d\d of \$2\.50 spent/)
-  assert.match(words, /spymaster-training\.txt" \+\d+ -0/)
+  assert.match(words, /<from-cloud-agent what="changed files">\n- "spymaster-training\.txt" \+\d+ -0/)
   assert.match(words, /<from-cloud-agent what="report.md">/)
   const folder = /files are in (\S+)\/:/.exec(words)![1]!
   assert.ok(existsSync(join(root, folder, 'changes.patch')))
@@ -144,7 +149,7 @@ test('a mission as a task: the person sets the cap, answers its questions, and t
 })
 
 test('a client without tasks gets a codename, waits on it, and cannot give permission for the person', async () => {
-  const { root, call, posts } = await open()
+  const { root, call, posts } = await open({ env: NO_CONFIRM })
   assert.match((await call('send_mission', { ...BRIEF, cap: 50 })).words, /setting allows \$5/)
   assert.equal(posts(/^\/v1\/sessions$/).length, 0, 'a cap over the setting sends nothing')
 
@@ -163,8 +168,82 @@ test('a client without tasks gets a codename, waits on it, and cannot give permi
   assert.match((await call('check_mission')).words, new RegExp(`^- ${codename} `))
   assert.match((await call('stop_mission', { mission: codename })).words, /Stopped/)
   assert.match((await call('bring_home', { mission: codename })).words, /left no files/)
+  assert.ok(!existsSync(join(root, 'spymaster-training.txt')), 'nothing is applied')
   assert.ok((await call('check_mission', { mission: 'Nobody Here' })).isError)
-  assert.ok(existsSync(root))
+})
+
+test('a client that cannot show the form sends nothing, and says how to', async () => {
+  const { call, api } = await open()
+  const refused = await call('send_mission', BRIEF)
+  assert.ok(refused.isError)
+  assert.match(refused.words, /Nothing was sent[\s\S]*SPYMASTER_OPTION_CONFIRM=false/)
+  assert.equal(api.requests.length, 0)
+})
+
+test('without a repository nobody is promised that the code goes along', async () => {
+  const { call, forms, posts, root } = await open({ form: () => ({ action: 'accept', content: { cap: 1 } }) })
+  rmSync(join(root, '.git'), { recursive: true })
+  const refused = await call('send_mission', BRIEF)
+  assert.ok(refused.isError)
+  assert.match(refused.words, /not a git repository/)
+  assert.equal(forms.length, 0)
+  assert.match((await call('send_mission', { ...BRIEF, send_code: false })).words, /is on its way/)
+  assert.match(forms[0]!.message, /No code goes with it/)
+  assert.equal(posts(/^\/v1\/files/).length, 0)
+})
+
+test('the form says how much of a long brief it leaves out', async () => {
+  const { call, forms } = await open({ form: () => ({ action: 'decline' }) })
+  await call('send_mission', { ...BRIEF, brief: 'x'.repeat(1_000) })
+  assert.match(forms[0]!.message, /\(100 more characters of the brief are not shown/)
+})
+
+test('a mission is looked at while it is out, sent on again, and each round brings its own files', async () => {
+  const { call } = await open({ env: NO_CONFIRM, cloud: { story: leave => [
+    speak(300, 'Working.'),
+    { after: 200, type: 'span.outcome_evaluation_start', effect: () => leave('first.txt', 'one') },
+    { after: 1_000, type: 'session.status_idle' },
+  ] } })
+  const codename = /^(\w+ \w+) is on its way/.exec((await call('send_mission', BRIEF)).words)![1]!
+  assert.match((await call('bring_home', { mission: codename })).words, /is still out/)
+  assert.match((await call('check_mission', { mission: codename, wait_seconds: 20 })).words, /bring_home fetches/)
+  assert.match((await call('bring_home', { mission: codename })).words, /first\.txt/)
+  assert.match((await call('message_mission', { mission: codename, message: 'Once more.' })).words, /out again/)
+  assert.doesNotMatch((await call('check_mission', { mission: codename, wait_seconds: 20 })).words, /first\.txt/)
+})
+
+test('a rehearsal can be finished by a client with neither tasks nor forms', async () => {
+  const { call } = await open({ env: { SPYMASTER_API_KEY: '', PATH: '/nowhere' } })
+  const codename = /^(\w+ \w+) is on its way/.exec((await call('send_mission', { ...BRIEF, rehearsal: true })).words)![1]!
+  assert.match((await call('check_mission')).words, new RegExp(`${codename}[\\s\\S]*could not be read`))
+  assert.match((await call('check_mission', { mission: codename, wait_seconds: 60 })).words, /question_id/)
+  await call('message_mission', { mission: codename, message: 'npm test' })
+  assert.match((await call('check_mission', { mission: codename, wait_seconds: 60 })).words, /"allow" or "refuse"/)
+  assert.ok((await call('message_mission', { mission: codename, message: 'Go on.' })).isError)
+  assert.match((await call('message_mission', { mission: codename, message: 'Allow.' })).words, /has the answer/)
+  assert.match((await call('check_mission', { mission: codename, wait_seconds: 60 })).words, /Finished/)
+})
+
+test('a task outlives the server: its question is still asked, and it can be stopped', async () => {
+  const first = await open({ tasks: true, form: () => ({ action: 'accept', content: { cap: 2 } }) })
+  const started = await first.tasks.callTool({ name: 'send_mission', arguments: BRIEF })
+  assert.ok(started.kind === 'task')
+  const id = started.task.taskId
+  await first.client.close()
+
+  const next = await open({ tasks: true, form: () => ({ action: 'cancel' }), like: first })
+  const until = Date.now() + 10_000
+  let task = await next.tasks.get(id)
+  while (task.status === 'working' && Date.now() < until) {
+    await new Promise(resolve => setTimeout(resolve, 200))
+    task = await next.tasks.get(id)
+  }
+  assert.equal(task.status, 'input_required')
+  await next.tasks.update(id, { unknown: { action: 'accept', content: {} } } as InputResponses)
+
+  const last = await open({ tasks: true, like: first })
+  await last.tasks.cancel(id)
+  assert.match((await follow(last.tasks, id, () => ({ action: 'cancel' }))).words, /Stopped/)
 })
 
 test('saying no to the form sends nothing', async () => {
@@ -214,15 +293,21 @@ test('a rehearsal needs no key and never leaves', async () => {
 
 test('a recruited subagent becomes a skill', async () => {
   const { root, client, call, api } = await open()
+  symlinkSync('/nowhere/at-all.md', join(root, '.claude/agents/broken.md'))
   assert.match((await call('list_agents')).words, /bug-finder \(this project\)/)
+  const skills = new SkillsClient(client)
+  assert.ok(skills.supported)
+  assert.deepEqual((await skills.list()).skills, [])
   const made = await call('recruit_agent', { name: 'bug-finder', save: 'account' })
   const id = /agent_\w+/.exec(made.words)![0]
   assert.match(made.words, /, new\./)
   assert.match((await call('recruit_agent', { name: 'bug-finder', save: 'account' })).words, new RegExp(id), 'a second time updates the same agent')
   assert.equal([...api.cloud.agents.values()].length, 1)
 
-  const skills = new SkillsClient(client)
-  assert.ok(skills.supported)
+  const [agent] = [...api.cloud.agents.values()]
+  for (const [name, mark] of [['theirs', 'personal-someone/theirs'], ['elsewhere', 'another/elsewhere']] as const) {
+    api.cloud.agents.set(name, { ...agent!, id: `agent_${name}`, name, metadata: { [SUBAGENT]: mark } })
+  }
   const { skills: listed } = await skills.list()
   assert.deepEqual(listed.map(skill => skill.uri), ['skill://spymaster/send-bug-finder/SKILL.md'])
   const file = await skills.read(listed[0]!)
@@ -234,7 +319,7 @@ test('a recruited subagent becomes a skill', async () => {
 })
 
 test('events say when a mission needs someone', async () => {
-  const { events, call } = await open()
+  const { events, call } = await open({ env: NO_CONFIRM })
   assert.deepEqual((await events.list()).events.map(event => event.name).sort(), ['mission.finished', 'mission.needs_you'])
   const subscription = await events.subscribe({ name: 'mission.needs_you' })
   await call('send_mission', BRIEF)

@@ -6,8 +6,8 @@
  */
 
 import { answerPrompt, readHomeFile, type HomeFile } from '../lib/home.ts'
-import { homeOf } from '../lib/launch.ts'
-import { applyAll, applySession, clip, isOver, newMission, readFrom, settle, unsettle, type Ask, type Mission } from '../lib/mission.ts'
+import { homeOf, ownerOf } from '../lib/launch.ts'
+import { applyAll, applySession, clip, isOver, newMission, readFrom, say, settle, startOver, unsettle, type Ask, type Mission } from '../lib/mission.ts'
 import { pickCodename, slug } from '../lib/dossier.ts'
 import { ApiError, explain, text, type OutgoingEvent, type Session } from '../lib/wire.ts'
 import { cloud, settings, SignInNeeded, thisComputer, training, type Engine } from './cloud.ts'
@@ -19,7 +19,14 @@ const TICK_MS = 1000
 const CLAIM_MS = 30_000
 const HEARTBEAT_MS = 8_000
 const SAVE_MS = 2_000
+/** How often the session's own totals are read while it works. Its events say nothing of cost until it rests. */
+const TOTALS_MS = 30_000
+/** Reads that may fail in a row before another window is let at the mission, and before one the account does not know counts as gone. */
+const MOST_LOST = 3
+const MOST_UNKNOWN = 6
 const MOST_MISSIONS = 20
+/** How long the store keeps a mission of a project that is no longer opened. */
+const KEEP_MS = 60 * 86_400_000
 const PREVIEW = 600
 
 type Kept = { mission: Mission; by: string; at: number }
@@ -31,18 +38,26 @@ const keyOf = (id: string) => `mission:${id}`
 // has what matters.
 const mine = new Map<string, Hold>()
 const polling = new Set<string>()
-const dueAt = new Map<string, number>()
+const readAt = new Map<string, number>()
 const lost = new Map<string, number>()
+const totalledAt = new Map<string, number>()
 const raised = new Set<string>()
+/** The names of the work under way, the latest last. */
+export const doing: string[] = []
 let self = ''
 let root = ''
 let home = ''
+let owner: string | undefined
 let isMinding = false
 let isTicking = false
 let syncedAt = 0
 let shownStatus: string | undefined
 
-export const where = () => ({ root, home })
+/** The project this window is in, and whose window it is. `settleIn` keeps it current. */
+export const where = () => ({ root, home, owner: owner ?? '' })
+
+/** Whether it still needs looking after: it is out, or what it left has not been looked up. */
+const isOpenWork = (mission: Mission): boolean => !isOver(mission) || mission.files === undefined
 
 /** Whether someone is at this window to show things to. */
 export const isMinded = () => isMinding
@@ -56,8 +71,10 @@ export function later($: Engine, job: () => Promise<unknown>, ms = 1): void {
   })
 }
 
-export async function tell($: Engine, message: string, isBad = false): Promise<void> {
+/** Says something in the panel. What must not be missed is said beside it too, when it is shut. */
+export async function tell($: Engine, message: string, isBad = false, isUrgent = isBad): Promise<void> {
   await editNotice($, () => ({ text: message, isBad }))
+  if (isUrgent && !(await isPanelOpen($))) $.ui.toast(clip(message.replace(/\s+/g, ' '), 200), { timeoutMs: 8_000 })
 }
 
 export async function hush($: Engine): Promise<void> {
@@ -67,14 +84,17 @@ export async function hush($: Engine): Promise<void> {
 /** Runs one piece of work with its name on show, and says what went wrong. */
 export function start($: Engine, label: string, job: () => Promise<unknown>): void {
   later($, async () => {
-    await editBusy($, () => label)
-    await hush($)
+    doing.push(label)
     try {
+      await editBusy($, () => label)
+      await hush($)
       await job()
     } catch (error) {
       await tell($, explain(error), true)
     } finally {
-      await editBusy($, () => null)
+      // Another piece of work may have started since, and not be over.
+      doing.splice(doing.indexOf(label), 1)
+      await editBusy($, () => doing.at(-1) ?? null)
     }
   })
 }
@@ -145,11 +165,14 @@ async function save($: Engine, id: string): Promise<void> {
 
 /** Reads what the project's other windows saved, and picks up what nobody looks after. */
 async function sync($: Engine): Promise<void> {
+  await settleIn($)
+  const at = await $.clock.now()
   const kept: Kept[] = []
   for (const key of await $.store.keys()) {
     if (!key.startsWith('mission:')) continue
     const one = (await $.store.get(key)) as Kept | undefined
     if (one?.mission.home === home) kept.push(one)
+    else if (one && at - Math.max(one.at, one.mission.endedAt ?? one.mission.startedAt) > KEEP_MS) await $.store.delete(key)
   }
   for (const { mission, by } of kept) if (by !== self) mine.delete(mission.id)
 
@@ -157,7 +180,7 @@ async function sync($: Engine): Promise<void> {
   const others = kept.filter(({ mission }) => !mine.has(mission.id)).map(({ mission }) => mission)
   const after = byNewest([...before.filter(mission => mine.has(mission.id) || mission.isTraining), ...others])
   if (JSON.stringify(after) !== JSON.stringify(before)) await editMissions($, () => after)
-  if (isMinding) for (const { mission } of kept) if (!isOver(mission)) await claim($, mission.id)
+  if (isMinding) for (const { mission } of kept) if (isOpenWork(mission)) await claim($, mission.id)
 }
 
 /** Drops the oldest finished missions once there are too many to keep. */
@@ -175,20 +198,21 @@ export async function forget($: Engine, id: string): Promise<void> {
 
 // ------------------------------------------------------------------ the clock
 
-/** Notes which project this window is in. */
+/** Notes which project this window is in. A `/cd` or a move into a worktree changes it. */
 export async function settleIn($: Engine): Promise<void> {
+  owner ??= await ownerOf(thisComputer($))
   root = await $.session.root()
-  home = homeOf(root)
+  home = homeOf(root, owner)
 }
 
 /** Starts keeping missions current in this window. */
 export async function open($: Engine, isInteractive: boolean): Promise<void> {
   // Two windows may hold one conversation, so its id alone does not name this window.
   self = `${await $.session.id()} ${await $.clock.now()}`
-  await settleIn($)
   isMinding = isInteractive
   // The pretend cloud is new, so its old missions have nowhere to come back from.
   await editMissions($, list => list.filter(mission => !mission.isTraining || training.sessions.has(mission.id)))
+  doing.length = 0
   await editBusy($, () => null)
   $.ui.status(undefined)
   await sync($)
@@ -200,7 +224,7 @@ export async function close($: Engine): Promise<void> {
   isMinding = false
   for (const [id, hold] of mine) {
     const mission = await find($, id)
-    if (mission && !isOver(mission)) await $.store.set(keyOf(id), { mission, by: self, at: 0 }, { ifVersion: hold.version })
+    if (mission && isOpenWork(mission)) await $.store.set(keyOf(id), { mission, by: self, at: 0 }, { ifVersion: hold.version })
   }
   mine.clear()
 }
@@ -222,12 +246,13 @@ async function tick($: Engine): Promise<void> {
     for (const mission of list) {
       if (!mine.has(mission.id) && !mission.isTraining) continue
       const pace = paceOf(mission, isOpen, isOpen && view.at === 'mission' && view.id === mission.id)
-      if (pace === undefined || at < (dueAt.get(mission.id) ?? 0)) continue
-      dueAt.set(mission.id, at + pace * 2 ** Math.min(4, lost.get(mission.id) ?? 0))
+      if (pace === undefined || at - (readAt.get(mission.id) ?? 0) < pace * 2 ** Math.min(4, lost.get(mission.id) ?? 0)) continue
+      readAt.set(mission.id, at)
       void poll($, mission.id)
     }
     for (const [id, hold] of mine) {
-      const isAlive = list.some(mission => mission.id === id && !isOver(mission))
+      // A window that cannot reach a mission lets go of it, for one that can.
+      const isAlive = (lost.get(id) ?? 0) <= MOST_LOST && list.some(mission => mission.id === id && isOpenWork(mission))
       if ((hold.isDirty && at - hold.savedAt >= SAVE_MS) || (isAlive && at - hold.savedAt >= HEARTBEAT_MS)) void save($, id)
     }
     if (isBusy && isOpen) await editNow($, () => at)
@@ -239,10 +264,10 @@ async function tick($: Engine): Promise<void> {
   }
 }
 
-/** How long to wait before a mission's next read. A finished one is read only while someone looks at it. */
+/** How long to wait before a mission's next read. One that is over and looked up is read only while someone looks at it. */
 function paceOf(mission: Mission, isOpen: boolean, isShown: boolean): number | undefined {
-  if (mission.isTraining) return isOver(mission) ? undefined : 900
-  if (isOver(mission)) return isShown ? 15_000 : undefined
+  if (mission.isTraining) return isOpenWork(mission) ? 900 : undefined
+  if (isOver(mission)) return mission.files === undefined ? 4_000 : isShown ? 15_000 : undefined
   if (mission.status === 'needs-you') return 5_000
   return isOpen ? 1_800 : 4_000
 }
@@ -269,14 +294,21 @@ export async function poll($: Engine, id: string): Promise<void> {
     const before = await find($, id)
     if (!before) return
     const api = await cloud($, before.isTraining)
-    const events = await api.events(id, readFrom(before))
+    const events = await api.events(id, before.isGone ? undefined : readFrom(before))
     const at = await $.clock.now()
     lost.delete(id)
+    const read = (mission: Mission) => applyAll(mission.isGone ? startOver(mission) : mission, events, at)
     let after: Mission | undefined = before
-    if (applyAll(before, events, at) !== before) after = await change($, id, mission => applyAll(mission, events, at))
+    if (read(before) !== before) after = await change($, id, read)
     if (!after) return
     for (const ask of after.asks) meet($, after, ask)
-    if (isOver(after) && !isOver(before)) await wrapUp($, id)
+    if (isOver(after)) {
+      if (after.files === undefined) await wrapUp($, id)
+    } else if (at - (totalledAt.get(id) ?? 0) >= TOTALS_MS) {
+      totalledAt.set(id, at)
+      const session = await api.session(id)
+      await change($, id, mission => applySession(mission, session))
+    }
   } catch (error) {
     await stumble($, id, error)
   } finally {
@@ -286,16 +318,20 @@ export async function poll($: Engine, id: string): Promise<void> {
 
 async function stumble($: Engine, id: string, error: unknown): Promise<void> {
   const mission = await find($, id)
-  if (!mission) return
-  if (error instanceof ApiError && error.status === 404) {
-    const at = await $.clock.now()
-    await change($, id, one => ({ ...one, status: 'failed', asks: [], endedAt: at, reason: 'It is no longer on the account.' }))
-    return
-  }
+  if (!mission || mission.isGone) return
   const tries = (lost.get(id) ?? 0) + 1
   lost.set(id, tries)
-  if (tries === 3 || (tries === 1 && error instanceof SignInNeeded)) {
-    await tell($, `Lost touch with ${mission.codename}. ${explain(error)}${error instanceof SignInNeeded ? '' : ' Still trying.'}`, true)
+  const isUnknown = error instanceof ApiError && error.status === 404
+  if (isUnknown && tries >= MOST_UNKNOWN && !mission.isGone) {
+    const at = await $.clock.now()
+    const reason = 'The account this window is signed in to does not have it. It was deleted, or another key sent it.'
+    lost.delete(id)
+    await change($, id, one => ({ ...one, status: 'failed', asks: [], files: one.files ?? [], endedAt: one.endedAt ?? at, isGone: true, reason }))
+    return
+  }
+  if (tries === MOST_LOST || (tries === 1 && error instanceof SignInNeeded)) {
+    const why = isUnknown ? 'The account this window is signed in to does not have it.' : explain(error)
+    await tell($, `Lost touch with ${mission.codename}. ${why}${error instanceof SignInNeeded ? '' : ' Still trying.'}`, true)
   }
 }
 
@@ -305,10 +341,12 @@ async function wrapUp($: Engine, id: string, tries = 3): Promise<void> {
   if (!mission || !isOver(mission)) return
   const api = await cloud($, mission.isTraining)
   const [session, files] = await Promise.all([api.session(id), api.outputs(id)])
-  const after = await change($, id, one => ({ ...applySession(one, session), files }))
+  // Someone may have sent it on again in the meantime.
+  const after = await change($, id, one => (isOver(one) ? { ...applySession(one, session), files } : one))
+  if (!after || !isOver(after)) return
   // A file can take a few seconds to be listed after the agent stops.
-  if (!files.length && mission.status === 'done' && tries > 1) later($, () => wrapUp($, id, tries - 1), 3_000)
-  if (tries === 3 && after && after.status !== 'stopped') {
+  if (!files.length && mission.status === 'done' && tries > 1) later($, () => wrapUp($, id, tries - 1).catch(() => {}), 3_000)
+  if (tries === 3 && after.status !== 'stopped') {
     const view = await readPage($)
     if (view.at === 'mission' && view.id === id && (await isPanelOpen($))) await change($, id, one => ({ ...one, isRead: true }))
     await alert($, after, after.status === 'done' ? 'It is back.' : (after.reason ?? 'It ended.'))
@@ -322,15 +360,23 @@ async function alert($: Engine, mission: Mission, message: string): Promise<void
 }
 
 /** Follows a session someone else started, or one just sent. */
-export async function follow($: Engine, session: Session, about: { codename?: string; agentName?: string; isTraining?: boolean } = {}): Promise<Mission> {
+export async function follow(
+  $: Engine,
+  session: Session,
+  about: { codename?: string; agentName?: string; isTraining?: boolean; root?: string } = {},
+): Promise<Mission> {
   const known = await find($, session.id)
   if (known) return known
   const taken = (await readMissions($)).map(mission => mission.codename)
+  const place = about.root ?? root
+  // Anyone on the account can write a session's metadata, and a codename is shown and made into a folder.
+  const given = /^[A-Z][a-z]{1,20} [A-Z][a-z]{1,20}( \d{1,3})?$/.exec(session.metadata['spymaster_codename'] ?? '')?.[0]
   const mission = newMission(session, {
-    codename: about.codename ?? session.metadata['spymaster_codename'] ?? pickCodename(Math.random, taken),
+    codename: about.codename ?? given ?? pickCodename(Math.random, taken),
     ...(about.agentName ? { agentName: about.agentName } : {}),
     ...(about.isTraining ? { isTraining: true } : {}),
-    home,
+    root: place,
+    home: homeOf(place, owner),
     now: await $.clock.now(),
   })
   // A folder and a name on screen both come from the codename, so two may not share it.
@@ -342,24 +388,36 @@ export async function follow($: Engine, session: Session, about: { codename?: st
 
 // -------------------------------------------------------- what an agent asks for
 
+/**
+ * Whether an ask is dealt with unprompted. The agent of a session that someone
+ * else started gets nothing from this computer until the person says so.
+ */
+export const isMetAtOnce = ({ isOurs, trust }: Mission, ask: Ask): boolean =>
+  ask.kind === 'question-for-session' ? isOurs === true || trust.answers : ask.kind === 'file' ? isOurs === true || trust.files : false
+
 /** Deals with a new ask: answers what needs nobody, and calls the person for the rest. */
 function meet($: Engine, mission: Mission, ask: Ask): void {
-  if (raised.has(ask.id)) return
-  raised.add(ask.id)
+  // An approved tool of home's own comes back with the same id, as what it asks for.
+  const key = `${ask.kind} ${ask.id}`
+  if (raised.has(key)) return
+  raised.add(key)
   later($, async () => {
-    switch (ask.kind) {
-      case 'question-for-session':
-        return draftAnswer($, mission.id, ask)
-      case 'file':
-        return offerFile($, mission.id, ask)
-      case 'approve':
-        return alert($, mission, `Wants to run ${ask.tool}: ${ask.detail}`)
-      case 'question-for-you':
-        return alert($, mission, ask.question)
-      case 'foreign':
-        return
+    if (ask.kind === 'foreign') return
+    if (!isMetAtOnce(mission, ask)) return alert($, mission, say(ask))
+    try {
+      if (ask.kind === 'question-for-session') await draftAnswer($, mission.id, ask)
+      if (ask.kind === 'file') await offerFile($, mission.id, ask)
+    } catch (error) {
+      // It is the person's to answer now, with whatever there is so far.
+      await fallBack($, ask.id, explain(error))
+      await alert($, mission, say(ask))
     }
   })
+}
+
+/** Leaves an ask to the person, and says what went wrong with it. */
+export async function fallBack($: Engine, askId: string, problem: string): Promise<void> {
+  await keepReply($, askId, { text: (await readReplies($))[askId]?.text ?? '', problem })
 }
 
 async function keepReply($: Engine, askId: string, reply: { text: string; problem?: string }): Promise<void> {
@@ -382,16 +440,16 @@ export async function draftAnswer($: Engine, id: string, ask: Extract<Ask, { kin
   const answer = await $.session.redact(reply.text.trim())
   const current = await find($, id)
   if (!current?.asks.some(one => one.id === ask.id)) return
-  if (settings.answersFreely || current.trust.answers) return sendResult($, id, ask, answer)
   await keepReply($, ask.id, { text: answer })
+  if (current.trust.answers || (settings.answersFreely && current.isOurs)) return sendResult($, id, ask, answer)
   await alert($, mission, `Asks: ${ask.question}`)
 }
 
 /** Refuses what may never leave, and shows the person the rest. */
-async function offerFile($: Engine, id: string, ask: Extract<Ask, { kind: 'file' }>): Promise<void> {
+export async function offerFile($: Engine, id: string, ask: Extract<Ask, { kind: 'file' }>): Promise<void> {
   const mission = await find($, id)
   if (!mission) return
-  const found = await readFile($, ask.path)
+  const found = await readFile($, mission, ask.path)
   if ('refusal' in found) return sendResult($, id, ask, found.refusal, true)
   if (mission.trust.files && !found.isIgnored) return sendResult($, id, ask, found.text)
   await keepReply($, ask.id, {
@@ -402,8 +460,8 @@ async function offerFile($: Engine, id: string, ask: Extract<Ask, { kind: 'file'
 }
 
 /** The file as it would leave: under the project's rules, and without the secrets this session knows of. */
-export async function readFile($: Engine, path: string): Promise<HomeFile> {
-  const found = await readHomeFile(thisComputer($), root, path)
+export async function readFile($: Engine, mission: Mission, path: string): Promise<HomeFile> {
+  const found = await readHomeFile(thisComputer($), mission.root ?? root, path)
   return 'refusal' in found ? found : { ...found, text: await $.session.redact(found.text) }
 }
 

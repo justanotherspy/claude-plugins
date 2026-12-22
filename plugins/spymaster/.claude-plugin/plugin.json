@@ -10,13 +10,14 @@
   "repository": "https://github.com/justanotherspy/claude-plugins",
   "license": "MIT",
   "keywords": ["managed-agents", "mod", "agents", "mcp", "claude-api", "claude-code"],
+  "engines": { "claude-code": ">=2.1.347" },
   "types": "./types/index.d.ts",
   "network": { "hosts": ["api.anthropic.com"] },
   "userConfig": {
     "api_key": {
       "type": "string",
       "title": "Claude API key",
-      "description": "Pays for missions. Leave it empty to use SPYMASTER_API_KEY, ANTHROPIC_API_KEY or your `ant auth login` sign-in.",
+      "description": "Pays for missions. Leave it empty to use your `ant auth login` sign-in, or a key in SPYMASTER_API_KEY or ANTHROPIC_API_KEY.",
       "sensitive": true
     },
     "model": {
@@ -44,7 +45,7 @@
     "confirm_spend": {
       "type": "boolean",
       "title": "Ask before Claude sends a mission",
-      "description": "Claude can send missions too. A form shows you the brief and the cap first. Turned off, Claude sends them by itself, up to the spending cap above.",
+      "description": "Claude can send missions too. A form shows you the brief and the cap first, and where no form can be shown, nothing is sent. Turned off, Claude sends them by itself, up to the spending cap above.",
       "default": true
     }
   }

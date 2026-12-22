@@ -14,6 +14,7 @@ export type Computer = {
   run: (argv: string[], more?: { env?: Record<string, string>; stdin?: string; timeoutMs?: number }) => Promise<Ran>
   exists: (path: string) => Promise<boolean>
   copy: (from: string, to: string) => Promise<void>
+  /** Writes a file and the folders it needs. A link that has its name is replaced, not followed. */
   write: (path: string, contents: string | Uint8Array) => Promise<void>
   size: (path: string) => Promise<number>
   /** Where a path ends once links are followed, and what is there. */
@@ -47,7 +48,9 @@ export async function topOf(computer: Computer, folder: string): Promise<string 
 
 export async function pack(computer: Computer, top: string): Promise<Pack> {
   const git = async (args: string[], more: { env?: Record<string, string>; stdin?: string } = {}): Promise<string> => {
-    const ran = await computer.run(['git', '-C', top, '-c', 'core.fsmonitor=false', ...args], { timeoutMs: 180_000, ...more })
+    // The project's own hooks have no part in this.
+    const quiet = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null']
+    const ran = await computer.run(['git', '-C', top, ...quiet, ...args], { timeoutMs: 180_000, ...more })
     if (ran.exitCode !== 0) throw new Error(`git ${args.find(arg => /^[a-z][a-z-]+$/.test(arg)) ?? ''} failed: ${ran.stderr.trim().split('\n')[0] ?? ''}`)
     return ran.stdout
   }

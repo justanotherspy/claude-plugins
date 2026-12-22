@@ -13,6 +13,9 @@ const type = ($: Engine, args = '') => $.command.run({ command: 'spymaster', arg
 
 type Drawn = { find: (query: { key?: string; text?: string | RegExp }) => Promise<{ key: string | undefined; text: string; props: Record<string, unknown> } | undefined> }
 
+/** All the words a drawing shows. */
+const shown = async (ui: Drawn): Promise<string> => (await ui.find({}))?.text ?? ''
+
 /** Lets time pass until the drawing holds an element, and gives its key. */
 async function until(it: World, ui: Drawn, key: RegExp, most = 90): Promise<string> {
   for (let second = 0; second < most; second++) {
@@ -31,22 +34,22 @@ describe('a rehearsal', () => {
       await begin($)
       await type($)
       const ui = await $.ui.mount({ ...PANE, surface })
-      expect(await ui.find({ text: 'The rehearsal shows the whole thing' })).toBeTruthy()
+      expect(await shown(ui)).toContain('The rehearsal shows the whole thing')
 
       await ui.press({ key: 'rehearse' })
       await it.pass(1)
       const send = await until(it, ui, /^send-/)
-      expect(await ui.find({ text: 'which command runs its tests' })).toBeTruthy()
+      expect(await shown(ui)).toContain('which command runs its tests')
       await it.pass(1)
       await ui.press({ key: send })
 
       const allow = await until(it, ui, /^allow-/)
-      expect(await ui.find({ text: 'curl -sI https://example.com' })).toBeTruthy()
+      expect(await shown(ui)).toContain('curl -sI https://example.com')
       await it.pass(1)
       await ui.press({ key: allow })
 
       await until(it, ui, /^bring$/)
-      expect(await ui.find({ text: 'Passed its checks in round 2 of 3.' })).toBeTruthy()
+      expect(await shown(ui)).toContain('Passed its checks in round 2 of 3.')
       await ui.press({ key: 'bring' })
       await until(it, ui, /^read$/)
       const folder = [...it.files.keys()].find(path => path.endsWith('/changes.patch'))!.replace('/changes.patch', '')
@@ -55,11 +58,11 @@ describe('a rehearsal', () => {
 
       await ui.press({ key: 'read' })
       await it.pass(1)
-      expect(await ui.find({ text: 'SPYMASTER TRAINING SCHOOL' })).toBeTruthy()
+      expect(await shown(ui)).toContain('SPYMASTER TRAINING SCHOOL')
       await ui.press({ key: 'apply-top' })
       await it.pass(1)
       expect(it.ran.some(argv => argv.includes('apply') && argv.at(-1) === `${folder}/changes.patch` && !argv.includes('--numstat'))).toBe(true)
-      expect(await ui.find({ text: 'The patch is in your working tree, uncommitted.' })).toBeTruthy()
+      expect(await shown(ui)).toContain('The patch is in your working tree, uncommitted.')
 
       await ui.press({ key: 'hand' })
       await it.pass(1)
@@ -84,7 +87,7 @@ describe('answers', () => {
     await it.pass(0.5)
     expect(session.openAsk).toBeTruthy()
     await it.clock.advance(100)
-    expect(await ui.find({ text: 'only just appeared' })).toBeTruthy()
+    expect(await shown(ui)).toContain('only just appeared')
     await it.pass(1)
     await ui.press({ key: allow })
     await it.pass(1)
@@ -129,7 +132,7 @@ describe('answers', () => {
     const refuse = await until(it, ui, /^refuse-/)
     expect(answers(it)[0]).toContain('secret')
     expect(await ui.find({ key: refuse.replace('refuse', 'trust') })).toBe(undefined)
-    expect(await ui.find({ text: 'password [redacted]' })).toBeTruthy()
+    expect(await shown(ui)).toContain('password [redacted]')
     await it.pass(1)
     await ui.press({ key: refuse.replace('refuse', 'file') })
     await it.pass(1)
@@ -154,6 +157,124 @@ describe('answers', () => {
   })
 })
 
+describe('what an agent asks for', () => {
+  test('a question Claude fails to answer is the person\'s, with every button', async ($, on) => {
+    const it = world(on, { story: () => [home(500, 'ask_home', { question: 'Which port?' })] })
+    it.fork = () => {
+      throw new Error('The model is overloaded.')
+    }
+    await begin($)
+    const ui = await sent($, it)
+    await it.pass(4)
+    const [ask] = [...it.cloud.sessions.values()].map(session => session.openAsk!)
+    expect(await shown(ui)).toContain('Have Claude try again')
+    for (const key of [`answer-${ask}`, `send-${ask}`, `draft-${ask}`, `refuse-${ask}`]) expect(await ui.find({ key })).toBeTruthy()
+    it.fork = () => 'Port 8080.'
+    await ui.press({ key: `draft-${ask}` })
+    await it.pass(1)
+    await ui.press({ key: `send-${ask}` })
+    await it.pass(1)
+    expect(answers(it)).toEqual(['Port 8080.'])
+  })
+
+  test('a file too long to go is refused with a reason', async ($, on) => {
+    const it = world(on, { story: () => [home(500, 'read_home_file', { path: 'run.txt', why: 'x' })] })
+    it.files.set(`${ROOT}/run.txt`, 'line\n'.repeat(30_000))
+    await begin($)
+    await sent($, it)
+    await it.pass(4)
+    expect(answers(it)[0]).toContain('at most 100 KB can be sent')
+  })
+
+  test('all of what is to be approved is there to read, and a long one is not approved over the prompt', async ($, on) => {
+    const it = world(on, {
+      story: () => [
+        { after: 500, type: 'agent.mcp_tool_use', fields: { name: 'send', mcp_server_name: 'mail', input: { command: 'ls', to: `everyone@example.com${' '.repeat(200)}` }, evaluated_permission: 'ask' }, waits: true },
+      ],
+    })
+    on('ui.render', { component: 'AbovePrompt' }, ($, e) => {
+      const { Text } = $.ui.resolve(e)
+      return <Text>nothing to say</Text>
+    })
+    await begin($)
+    const ui = await sent($, it)
+    const lead = await until(it, ui, /^refuse-/)
+    expect(await shown(ui)).toContain('It wants to use mail: send. That tool is not one of the container')
+    expect(await shown(ui)).toContain('everyone@example.com')
+    expect(lead).toBeTruthy()
+    await ui.unmount()
+    it.isOpen = false
+    await it.pass(1)
+    const over = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    expect(await over.find({ key: 'band-open' })).toBeTruthy()
+    expect(await over.find({ key: 'band-allow' })).toBe(undefined)
+  })
+
+  test('words that did not get through come back to their field', async ($, on) => {
+    const it = world(on, { story: () => [speak(60_000, 'Working.')] })
+    await begin($)
+    const ui = await sent($, it)
+    const { id } = [...it.cloud.sessions.values()][0]!
+    it.isDown = true
+    await ui.input({ key: `message-${id}`, text: 'Mind the tests.', kind: 'submit' })
+    await it.pass(30)
+    const field = await ui.find({ key: `message-${id}-2` })
+    expect(field?.props['value']).toBe('Mind the tests.')
+    it.isDown = false
+    await ui.input({ key: `message-${id}-2`, text: 'Mind the tests.', kind: 'submit' })
+    await it.pass(2)
+    expect(await shown(ui)).toContain('Mind the tests.')
+    expect((await ui.find({ key: `message-${id}-3` }))?.props['value']).toBe('')
+  })
+})
+
+describe('a session someone else started', () => {
+  const start = async (it: World): Promise<string> => {
+    const body = JSON.stringify({ title: 'Nightly triage', agent: { id: 'agent_theirs' }, metadata: { spymaster: '1', spymaster_home: 'elsewhere', spymaster_codename: '../../etc' }, initial_events: [] })
+    const { text } = await it.cloud.wire({ method: 'POST', url: 'https://api.anthropic.com/v1/sessions', headers: {}, body })
+    return (JSON.parse(text) as { id: string }).id
+  }
+
+  test('gets nothing from this computer until the person says so', { options: { answers: 'send by itself' } }, async ($, on) => {
+    const it = world(on, { story: () => [home(500, 'ask_home', { question: 'What is the plan?' }), home(500, 'read_home_file', { path: 'notes.md', why: 'x' })] })
+    it.files.set(`${ROOT}/notes.md`, 'The plan.')
+    let asked = 0
+    it.fork = () => (asked++, 'The plan is a secret.')
+    await begin($)
+    const id = await start(it)
+    await type($, `watch https://platform.claude.com/sessions/${id}`)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const draft = await until(it, ui, /^draft-/)
+    await it.pass(3)
+    expect(asked).toBe(0)
+    expect(answers(it)).toEqual([])
+    expect(await ui.find({ text: '../../etc' })).toBe(undefined)
+    await ui.press({ key: draft })
+    await it.pass(1)
+    expect(answers(it)).toEqual([])
+    await ui.press({ key: draft.replace('draft', 'send') })
+    const look = await until(it, ui, /^look-/)
+    expect(await ui.find({ text: 'The plan.' })).toBe(undefined)
+    await it.pass(1)
+    await ui.press({ key: look.replace('look', 'refuse') })
+    await it.pass(1)
+    expect(answers(it)).toEqual(['The plan is a secret.', 'The person who sent you would rather keep that file home. Carry on without it.'])
+    expect(await ui.find({ key: 'erase' })).toBe(undefined)
+  })
+
+  test('one that is not there is said where the person looks', async ($, on) => {
+    const it = world(on)
+    await begin($)
+    await type($, 'watch sesn_01AbCdEfGh')
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await it.pass(1)
+    expect(it.isOpen).toBe(true)
+    expect(await shown(ui)).toContain('Not found')
+    it.isPlaced = false
+    expect((await type($, 'watch sesn_01AbCdEfGh')).text).toContain('Not found')
+  })
+})
+
 describe('sending', () => {
   test('a dossier is written from the conversation, edited, and sent with its cap', async ($, on) => {
     const it = world(on)
@@ -165,7 +286,8 @@ describe('sending', () => {
     expect((await ui.find({ key: 'brief' }))?.props['value']).toBe('Move docs/ to Astro.')
     await ui.input({ key: 'cap', text: '500', kind: 'change' })
     await ui.press({ key: 'go' })
-    expect(await ui.find({ text: 'The cap has to be between' })).toBeTruthy()
+    await it.pass(1)
+    expect(await shown(ui)).toContain('The cap has to be between')
     await ui.input({ key: 'cap', text: '2.50', kind: 'change' })
     await ui.input({ key: 'checks', text: '- It builds.\n2. Links work.', kind: 'change' })
     await ui.press({ key: 'go' })
@@ -202,7 +324,7 @@ describe('sending', () => {
     expect(await enter('Port the docs')).toBe('Port the docs')
     expect(it.focused.at(-1)).toBe('brief')
     expect(await enter('  ')).toBe('')
-    expect(await ui.find({ text: 'The agent needs a brief' })).toBeTruthy()
+    expect(await shown(ui)).toContain('The agent needs a brief')
     expect(it.focused.at(-1)).toBe('brief-1')
     expect(await enter('Move docs/ to Astro, all of it.')).toBe('Move docs/ to Astro, all of it.')
     expect(await enter('- It builds.')).toBe('It builds.')
@@ -221,7 +343,7 @@ describe('sending', () => {
     const it = world(on, { env: {} })
     await begin($)
     const ui = await sent($, it)
-    expect(await ui.find({ text: 'ant auth login' })).toBeTruthy()
+    expect(await shown(ui)).toContain('ant auth login')
     expect((await ui.find({ key: 'brief' }))?.props['value']).toBe('Do it.')
     expect(it.calls).toEqual([])
   })
@@ -243,17 +365,108 @@ describe('sending', () => {
     expect(it.calls[0]!.headers['x-api-key']).toBe('from-options')
   })
 
-  test('a mission at its cap offers more, and goes on with it', async ($, on) => {
-    const it = world(on, { story: () => [speak(500, 'Half way.', 500), { after: 100, type: 'session.status_idle', fields: { stop_reason: { type: 'budget_reached' } } }] })
+  test('a mission at its cap takes no messages, and goes on by itself once the cap is higher', async ($, on) => {
+    const it = world(on, { story: () => [speak(500, 'Half way.', 500), speak(500, 'And on.')] })
     await begin($)
     const ui = await sent($, it)
     await it.pass(6)
-    expect(await ui.find({ text: 'at its cap' })).toBeTruthy()
-    await ui.press({ key: 'raise' })
-    await it.pass(1)
     const session = [...it.cloud.sessions.values()][0]!
+    expect(await shown(ui)).toContain('at its cap')
+    expect(await ui.find({ key: `message-${session.id}` })).toBe(undefined)
+    await ui.press({ key: 'raise' })
+    await it.pass(6)
     expect(JSON.stringify(session.budget)).toContain('1000')
-    expect(session.events.some(event => event.type === 'user.message' && JSON.stringify(event).includes('$10.00'))).toBe(true)
+    expect(session.events.filter(event => event.type === 'user.message').length).toBe(1)
+    expect(await shown(ui)).toContain('And on.')
+  })
+
+  test('at the highest cap there is nothing to raise, and the page says what to do', { options: { cap: 100 } }, async ($, on) => {
+    const it = world(on, { story: () => [speak(500, 'Half way.', 10_000), speak(500, 'And on.')] })
+    await begin($)
+    const ui = await sent($, it)
+    await it.pass(6)
+    expect(await ui.find({ key: 'raise' })).toBe(undefined)
+    expect(await shown(ui)).toContain('$100 is the highest cap')
+  })
+
+  test('it goes once, however often it is pressed', async ($, on) => {
+    const it = world(on)
+    await begin($)
+    await type($, 'send')
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await it.pass(1)
+    await ui.input({ key: 'brief', text: 'Do it.', kind: 'change' })
+    await ui.press({ key: 'go' })
+    await ui.press({ key: 'go' })
+    await it.pass(2)
+    expect(it.cloud.sessions.size).toBe(1)
+  })
+
+  test('one whose answer was lost on the way is found again', async ($, on) => {
+    const it = world(on)
+    await begin($)
+    await type($, 'send')
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await it.pass(1)
+    await ui.input({ key: 'brief', text: 'Do it.', kind: 'change' })
+    it.isLosing = '/v1/sessions'
+    await ui.press({ key: 'go' })
+    await it.pass(60)
+    expect(it.cloud.sessions.size).toBe(1)
+    expect(await ui.find({ key: 'halt' })).toBeTruthy()
+  })
+
+  test('Claude leaves alone what the person wrote while it was writing', async ($, on) => {
+    const it = world(on)
+    let answer = (_: string) => {}
+    it.fork = () => new Promise(resolve => (answer = resolve))
+    await begin($)
+    await type($, 'send port the docs')
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await it.pass(1)
+    await ui.press({ key: 'go' })
+    await it.pass(1)
+    expect(await shown(ui)).toContain('still writing the brief')
+    expect(it.cloud.sessions.size).toBe(0)
+    await ui.input({ key: 'brief', text: 'My own words.', kind: 'submit' })
+    await ui.input({ key: 'cap', text: '2', kind: 'change' })
+    answer(JSON.stringify({ title: 'Port the docs', brief: 'Its words.', checks: ['It builds.'] }))
+    await it.pass(1)
+    expect((await ui.find({ key: 'brief-1' }))?.props['value']).toBe('My own words.')
+    expect((await ui.find({ key: 'title' }))?.props['value']).toBe('Port the docs')
+    // The station goes back to it rather than starting another.
+    await type($)
+    await ui.press({ key: 'send' })
+    await it.pass(1)
+    expect((await ui.find({ key: 'brief-1' }))?.props['value']).toBe('My own words.')
+    await ui.press({ key: 'go' })
+    await it.pass(1)
+    const body = JSON.stringify(it.calls.find(call => call.method === 'POST' && call.url.endsWith('/v1/sessions'))!.body)
+    expect(body).toContain('My own words.')
+    expect(body).toContain('"200"')
+  })
+
+  test('code goes along from a repository only, and the page says so', async ($, on) => {
+    const it = world(on)
+    await begin($)
+    await type($, 'send')
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await it.pass(1)
+    expect(await shown(ui)).toContain('not in a git repository')
+    expect(await ui.find({ key: 'code' })).toBe(undefined)
+    await ui.press({ key: 'back' })
+
+    it.commands.push([/ rev-parse /, { exitCode: 0, stdout: `${ROOT}\n` }])
+    await type($, 'send')
+    await it.pass(1)
+    expect(await shown(ui)).toContain('The code in project goes along')
+    await ui.input({ key: 'brief', text: 'Do it.', kind: 'change' })
+    it.commands.length = 0
+    await ui.press({ key: 'go' })
+    await it.pass(1)
+    expect(await shown(ui)).toContain('no git repository here')
+    expect(it.cloud.sessions.size).toBe(0)
+    expect((await ui.find({ key: 'brief' }))?.props['value']).toBe('Do it.')
   })
 })
 
@@ -270,13 +483,13 @@ describe('above the prompt', () => {
     it.isOpen = false
     await it.pass(4)
     const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-    expect(await band.find({ text: 'wants to run bash: make deploy' })).toBeTruthy()
+    expect(await shown(band)).toContain('wants to run bash: make deploy')
     expect(it.toasts.length).toBe(1)
     expect(it.statuses.at(-1)).toBe('1 agent out, 1 needs you')
     await it.pass(1)
     await band.press({ key: 'band-allow' })
     await it.pass(6)
-    expect(await band.find({ text: 'is back' })).toBeTruthy()
+    expect(await shown(band)).toContain('is back')
     await band.press({ key: 'band-dismiss' })
     expect(await band.find({ text: 'is back' })).toBe(undefined)
   })
@@ -317,7 +530,7 @@ describe('a new conversation in the same window', () => {
       const ui = await sent($, it)
       await $.session.end({ reason, sessionId: 'window-1', resume: { id: 'window-1' } } as unknown as Parameters<Engine['session']['end']>[0])
       await it.pass(12)
-      expect(await ui.find({ text: 'Hello from the cloud.' })).toBeTruthy()
+      expect(await shown(ui)).toContain('Hello from the cloud.')
     })
   }
 
@@ -349,7 +562,97 @@ describe('two windows', () => {
     await it.pass(20)
     expect(it.calls.length > before).toBe(true)
     expect((it.store.get(key)!.value as { by: string }).by).toBe(other.by)
-    expect(await ui.find({ text: 'Hello from the cloud.' })).toBeTruthy()
+    expect(await shown(ui)).toContain('Hello from the cloud.')
+  })
+})
+
+describe('a mission the account does not know', () => {
+  test('is over after some tries, and goes on when it turns up again', async ($, on) => {
+    const it = world(on, { story: () => [speak(500, 'Hello from the cloud.'), speak(200_000, 'Still here.')] })
+    await begin($)
+    const ui = await sent($, it)
+    await it.pass(4)
+    const [[id, session]] = [...it.cloud.sessions] as [[string, NonNullable<ReturnType<typeof it.cloud.sessions.get>>]]
+    it.cloud.sessions.delete(id)
+    await it.pass(20)
+    expect(await shown(ui)).toContain('Still trying')
+    await it.pass(100)
+    expect(await shown(ui)).toContain('It was deleted, or another key sent it.')
+    it.cloud.sessions.set(id, session)
+    await it.pass(30)
+    expect(await ui.find({ key: 'halt' })).toBeTruthy()
+    expect(await shown(ui)).toContain('Hello from the cloud.')
+  })
+})
+
+describe('when it is back', () => {
+  const done = { after: 100, type: 'session.status_idle', fields: { stop_reason: { type: 'end_turn' } } }
+
+  test('one that is sent on again leaves its first results behind', async ($, on) => {
+    const it = world(on, { story: leave => [{ ...speak(500, 'Done.'), effect: () => leave('report.md', 'First.') }, done] })
+    await begin($)
+    const ui = await sent($, it)
+    await until(it, ui, /^bring$/)
+    await ui.press({ key: 'bring' })
+    await until(it, ui, /^read$/, 1).catch(() => {})
+    expect(await ui.find({ key: 'hand' })).toBeTruthy()
+    const { id } = [...it.cloud.sessions.values()][0]!
+    await ui.input({ key: `message-${id}`, text: 'Once more.', kind: 'submit' })
+    await it.pass(1)
+    expect(await ui.find({ key: 'hand' })).toBe(undefined)
+    expect(await ui.find({ key: 'halt' })).toBeTruthy()
+    await it.pass(8)
+    expect(await ui.find({ key: 'bring' })).toBeTruthy()
+  })
+
+  test('the patch page names what it does not show', async ($, on) => {
+    const patch = 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n'
+    const it = world(on, { story: leave => [{ ...speak(500, 'Done.'), effect: () => leave('changes.patch', patch) }, done] })
+    it.commands.push([/ --numstat /, { stdout: '1\t1\ta.txt\0' + '1\t0\t.claude/settings.json\0' }])
+    await begin($)
+    const ui = await sent($, it)
+    await until(it, ui, /^bring$/)
+    await ui.press({ key: 'bring' })
+    await until(it, ui, /^read$/)
+    expect(await shown(ui)).toContain('can run or steer things by themselves')
+    await ui.press({ key: 'read' })
+    await it.pass(1)
+    expect(await shown(ui)).toContain('does not show every change that Apply makes')
+    expect(await shown(ui)).toContain('.claude/settings.json')
+  })
+
+  test('it can be deleted from the cloud, after asking once more', async ($, on) => {
+    const it = world(on, { story: () => [speak(500, 'Done.'), done] })
+    await begin($)
+    const ui = await sent($, it)
+    await it.pass(6)
+    await ui.press({ key: 'erase' })
+    expect(it.cloud.sessions.size).toBe(1)
+    expect(it.focused.at(-1) === 'keep' || (await it.pass(1), it.focused.at(-1) === 'keep')).toBe(true)
+    await ui.press({ key: 'erase' })
+    await it.pass(1)
+    expect(it.cloud.sessions.size).toBe(0)
+    expect(it.store.size).toBe(0)
+    expect(await shown(ui)).toContain('is deleted from your account')
+  })
+})
+
+describe('moving to another folder', () => {
+  test('a mission this window sent stays with it, and its files go to the folder it came from', async ($, on) => {
+    const it = world(on, { story: leave => [{ ...speak(500, 'Done.'), effect: () => leave('report.md', 'Words.') }, { after: 100, type: 'session.status_idle', fields: { stop_reason: { type: 'end_turn' } } }] })
+    await begin($)
+    const ui = await sent($, it)
+    await until(it, ui, /^bring$/)
+    it.root = '/work/other'
+    await ui.press({ key: 'bring' })
+    await it.pass(1)
+    const [[path, words]] = [...it.files].filter(([path]) => path.endsWith('/report.md')) as [[string, string]]
+    expect(path.startsWith(`${ROOT}/.spymaster/`)).toBe(true)
+    expect(words).toBe('Words.')
+    await type($)
+    await it.pass(40)
+    const row = await ui.find({ key: `open-${[...it.cloud.sessions.keys()][0]}` })
+    expect(row?.props['label']).toContain(', back, $0.02 of $5.00: Do it.')
   })
 })
 
@@ -363,18 +666,18 @@ describe('recruiting', () => {
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     await it.pass(1)
     await ui.press({ key: `recruit-${path}` })
-    expect(await ui.find({ text: 'claude-haiku-5-5' })).toBeTruthy()
+    expect(await shown(ui)).toContain('claude-haiku-5-5')
     await ui.press({ key: 'files' })
     await it.pass(1)
     expect(it.files.get(`${ROOT}/managed-agents/reviewer/agent.md`)).toContain('name: reviewer')
-    expect(await ui.find({ text: 'ant apply --dry-run -v managed-agents/reviewer/agent.md' })).toBeTruthy()
+    expect(await shown(ui)).toContain('ant apply --dry-run -v managed-agents/reviewer/agent.md')
 
     await type($, 'recruit')
     await it.pass(1)
     await ui.press({ key: `recruit-${path}` })
     await ui.press({ key: 'files' })
     await it.pass(1)
-    expect(await ui.find({ text: 'already exist' })).toBeTruthy()
+    expect(await shown(ui)).toContain('already exist')
 
     await ui.press({ key: 'sign' })
     await it.pass(1)
@@ -395,7 +698,7 @@ describe('without a panel', () => {
     expect((await type($, 'watch nonsense')).text).toContain('no session id')
     expect((await type($, 'demo')).text).toContain('out on a rehearsal')
     await it.pass(12)
-    expect((await type($, 'status')).text).toContain('Training mission (needs-you)')
+    expect((await type($, 'status')).text).toContain('Training mission (needs an answer)')
   })
 })
 
@@ -409,7 +712,7 @@ describe('when a name is taken', () => {
     await begin($)
     expect(it.toasts[0]).toContain('Spymaster has none')
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ text: 'The rehearsal shows the whole thing' })).toBeTruthy()
+    expect(await shown(ui)).toContain('The rehearsal shows the whole thing')
   })
 })
 

@@ -9,9 +9,10 @@
 import type { Register } from 'claude-code'
 
 import { readCap } from '../lib/dossier.ts'
-import { describe, loadRecruits, loadSessions, openDossier, pickUp, readSessionId, sendTraining, show, watch } from './actions.ts'
+import { explain } from '../lib/wire.ts'
+import { describe, go, loadRecruits, loadSessions, openDossier, pickUp, readSessionId, sendTraining, show, watch } from './actions.ts'
 import { settings, type Engine } from './cloud.ts'
-import { close, isMinded, later, open, settleIn, start } from './desk.ts'
+import { close, isMinded, later, open, settleIn, start, where } from './desk.ts'
 import { band, bandMission, panel } from './views.tsx'
 
 const HELP = `/spymaster                 open the station
@@ -76,9 +77,9 @@ export const register: Register = (on, options) => {
       case 'watch': {
         const id = readSessionId(rest)
         if (id) {
-          start($, 'Finding the session', async () => {
-            await show($, { at: 'mission', id: (await watch($, id)).id })
-          })
+          // The page comes first, so that what goes wrong is said where the person looks.
+          if (!(await show($, { at: 'watch' }))) return { text: await watch($, id).then(({ codename, title }) => `Following ${codename}: ${title}`, explain) }
+          start($, 'Finding the session', async () => go($, { at: 'mission', id: (await watch($, id)).id }))
           return {}
         }
         if (rest.trim()) return { text: 'That has no session id in it. One looks like sesn_01AbCdEf.' }
@@ -107,7 +108,8 @@ export const register: Register = (on, options) => {
     }
     look()
     try {
-      return await next({ ...e, panel: true })
+      await settleIn($)
+      return await next({ ...e, panel: true, folder: where().root })
     } finally {
       isOut = false
       later($, () => pickUp($))

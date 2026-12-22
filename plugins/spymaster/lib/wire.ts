@@ -8,15 +8,20 @@
  */
 
 import type { MissionFile } from '../types/index.d.ts'
+import { hideKeys } from './home.ts'
 
 export const API_URL = 'https://api.anthropic.com'
 export const API_VERSION = '2026-10-21'
 export const API_BETA = 'managed-agents-2026-04-01'
+/** Some routes, such as files, may want this one as well when the request is signed by a sign-in. */
+const TOKEN_BETA = 'oauth-2025-04-20'
 
 export type WireBody = string | { base64: string }
 
+export type Method = 'GET' | 'POST' | 'DELETE'
+
 export type WireRequest = {
-  method: 'GET' | 'POST'
+  method: Method
   url: string
   headers: Record<string, string>
   body?: WireBody
@@ -140,7 +145,8 @@ export function explain(error: unknown): string {
     if (error.status >= 500) return `The API had a problem (${error.status}). Try again shortly.`
     return error.message
   }
-  return error instanceof Error ? error.message : String(error)
+  // What a network layer says of a bad request can quote the request.
+  return hideKeys(error instanceof Error ? error.message : String(error))
 }
 
 export type ApiOptions = {
@@ -156,14 +162,15 @@ export type Api = ReturnType<typeof connect>
 const READ_TRIES = 3
 
 export function connect({ wire, credential, sleep, baseUrl = API_URL }: ApiOptions) {
-  async function call(method: 'GET' | 'POST', path: string, body?: WireBody, extra: Record<string, string> = {}, bytes = false) {
+  async function call(method: Method, path: string, body?: WireBody, extra: Record<string, string> = {}, bytes = false) {
     const { kind, value } = await credential()
+    if (!/^[\x21-\x7e]+$/.test(value)) throw new Error('The API key has a space, a line break or another stray character in it. Copy it again, on its own.')
     const request: WireRequest = {
       method,
       url: baseUrl + path,
       headers: {
         'anthropic-version': API_VERSION,
-        'anthropic-beta': API_BETA,
+        'anthropic-beta': kind === 'key' ? API_BETA : `${API_BETA},${TOKEN_BETA}`,
         ...(kind === 'key' ? { 'x-api-key': value } : { authorization: `Bearer ${value}` }),
         ...extra,
       },
@@ -222,14 +229,19 @@ export function connect({ wire, credential, sleep, baseUrl = API_URL }: ApiOptio
     createEnvironment: (environment: { name: string; config: unknown; metadata?: Record<string, string> }) =>
       post<Environment>('/v1/environments', environment),
 
+    /** The newest sessions of the whole workspace: all of them since a time, or one page. */
     sessions: (since?: string) =>
       all<Session>(
         '/v1/sessions',
-        [['limit', '50'], ['order', 'desc'], ...(since ? [['created_at[gte]', since] as [string, string]] : [])],
-        50,
+        [['limit', since ? '100' : '50'], ['order', 'desc'], ...(since ? [['created_at[gte]', since] as [string, string]] : [])],
+        since ? 2_000 : 50,
       ),
     session: (id: string) => get<Session>(session(id)),
-    createSession: (input: NewSession) => post<Session>('/v1/sessions', input),
+    createSession: (input: NewSession) => post<Session>('/v1/sessions', withoutKeys(input)),
+    /** Deletes a session for good: its events, its container and its copy of the code. */
+    deleteSession: async (id: string): Promise<void> => {
+      await call('DELETE', session(id))
+    },
     setBudget: (id: string, budget: Budget) => post<Session>(session(id), { budget }),
 
     /**
@@ -243,7 +255,7 @@ export function connect({ wire, credential, sleep, baseUrl = API_URL }: ApiOptio
         [['order', 'asc'], ...(since ? [['created_at[gte]', since] as [string, string]] : [])],
         20_000,
       ),
-    send: (id: string, events: OutgoingEvent[]) => post<unknown>(`${session(id)}/events`, { events }),
+    send: (id: string, events: OutgoingEvent[]) => post<unknown>(`${session(id)}/events`, { events: withoutKeys(events) }),
 
     /** Puts a file on the account, to be deleted by the API when its time is up. */
     upload: async (name: string, bytes: Uint8Array, type: string, keepDays: number): Promise<CloudFile> => {
@@ -257,6 +269,9 @@ export function connect({ wire, credential, sleep, baseUrl = API_URL }: ApiOptio
         'content-type': `multipart/form-data; boundary=${boundary}`,
       })
       return JSON.parse(answer.text) as CloudFile
+    },
+    deleteFile: async (id: string): Promise<void> => {
+      await call('DELETE', `/v1/files/${encodeURIComponent(id)}`)
     },
     /** The files a session wrote to its outputs folder. */
     outputs: async (id: string) =>
@@ -281,6 +296,15 @@ function readError({ status, text }: WireResponse): ApiError {
 
 const toQuery = (pairs: [string, string][]) =>
   pairs.length ? `?${pairs.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&')}` : ''
+
+/** Blanks out keys in everything said to an agent, whoever wrote it. */
+function withoutKeys<T>(value: T): T
+function withoutKeys(value: unknown): unknown {
+  if (typeof value === 'string') return hideKeys(value)
+  if (Array.isArray(value)) return value.map(one => withoutKeys(one))
+  if (typeof value !== 'object' || value === null) return value
+  return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, withoutKeys(one)]))
+}
 
 export const text = (value: string): TextBlock[] => [{ type: 'text', text: value }]
 export const dollars = (amount: number): Budget => ({

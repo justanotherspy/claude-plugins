@@ -23,7 +23,7 @@ export type MissionLine = {
 }
 
 export type MissionAsk = { id: string; at: number } & (
-  | { kind: 'approve'; tool: string; detail: string; custom?: { name: string; input: Record<string, unknown> } }
+  | { kind: 'approve'; tool: string; detail: string; isOutside?: boolean; custom?: { name: string; input: Record<string, unknown> } }
   | { kind: 'question-for-session'; question: string }
   | { kind: 'question-for-you'; question: string; choices: string[] }
   | { kind: 'file'; path: string; why: string }
@@ -60,8 +60,12 @@ export type Mission = {
   title: string
   agentId: string
   agentName: string
-  /** Which project sent it: a hash of the folder, never the path. */
+  /** Which project sent it: a hash of the folder, never the path. The cloud knows it too. */
   home: string
+  /** The folder itself, for its files and its patch. It stays on this computer. */
+  root?: string
+  /** Spymaster sent it, and not some other program on the account. */
+  isOurs?: boolean
   startedAt: number
   endedAt?: number
   status: MissionStatus
@@ -77,8 +81,11 @@ export type Mission = {
   goal?: MissionGoal
   /** Workflow runs still open. The work is not done while one is. */
   runs: { id: string; name: string; phases: Record<string, string> }[]
+  /** It was told to stop while runs were open, and has not come to rest yet. */
+  isStopping?: boolean
   /** The last thing the agent said: its report, once it is done. */
   report?: string
+  /** What it left in the cloud, once that has been looked up. */
   files?: MissionFile[]
   haul?: MissionHaul
   /** Standing permission for this one mission. */
@@ -86,6 +93,8 @@ export type Mission = {
   isTraining?: boolean
   /** The person has seen how it ended. */
   isRead?: boolean
+  /** The account stopped knowing it. Should it turn up again, it is read from the start. */
+  isGone?: boolean
   cursor?: string
   seen: string[]
   /** Asks already answered from here, so a slow echo does not bring one back. */
@@ -103,6 +112,10 @@ export type Dossier = {
   /** The most this may cost, at list price, in dollars. */
   cap: number
   sendsCode: boolean
+  /** The folder it was written in, whose code goes along. It stays on this computer. */
+  root?: string
+  /** Git knows the folder, so its code can go along. */
+  hasCode?: boolean
   /** An agent already on the account; the field agent when absent. */
   agentId?: string
   agentName?: string
@@ -113,6 +126,7 @@ export type SpymasterPage =
   | { at: 'station' }
   | { at: 'mission'; id: string }
   | { at: 'patch'; id: string }
+  | { at: 'erase'; id: string }
   | { at: 'dossier' }
   | { at: 'recruits' }
   | { at: 'recruit'; path: string }

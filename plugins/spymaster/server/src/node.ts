@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { copyFile, lstat, mkdir, open, readdir, realpath, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
-import { homeOf } from '../../lib/launch.ts'
+import { homeOf, ownerOf } from '../../lib/launch.ts'
 import { readCap } from '../../lib/dossier.ts'
 import type { Computer } from '../../lib/pack.ts'
 import { fromBase64, pickBaseUrl, toBase64, type Credential, type Wire } from '../../lib/wire.ts'
@@ -17,18 +17,20 @@ export type Settings = {
   /** Whether the person sees a form before a mission is paid for. */
   confirms: boolean
   baseUrl: string
-  /** The project folder, and the hash that stands for it on the account. */
   root: string
+  /** The hashes that stand for the person, and for them and the folder, on the account. */
+  owner: string
   home: string
 }
 
-export function readSettings(env: Record<string, string | undefined>, folder: string): Settings {
+export async function readSettings(env: Record<string, string | undefined>, folder: string): Promise<Settings> {
   // An option nobody filled in arrives empty, or as the reference itself.
   const read = (name: string) => {
     const value = env[name]?.trim() ?? ''
     return value.startsWith('${') ? '' : value
   }
   const root = (read('CLAUDE_PROJECT_DIR') || folder).replace(/(?<=.)[\\/]+$/, '')
+  const owner = await ownerOf(thisComputer)
   return {
     apiKey: read('SPYMASTER_OPTION_KEY') || read('SPYMASTER_API_KEY') || read('ANTHROPIC_API_KEY'),
     model: /^claude-[\w.-]+$/.test(read('SPYMASTER_OPTION_MODEL')) ? read('SPYMASTER_OPTION_MODEL') : 'claude-opus-5-6',
@@ -36,7 +38,8 @@ export function readSettings(env: Record<string, string | undefined>, folder: st
     confirms: read('SPYMASTER_OPTION_CONFIRM') !== 'false',
     baseUrl: pickBaseUrl(read('SPYMASTER_API_URL')),
     root,
-    home: homeOf(root),
+    owner,
+    home: homeOf(root, owner),
   }
 }
 
@@ -54,7 +57,7 @@ export const overFetch: Wire = async ({ method, url, headers, body, bytes }) => 
 }
 
 export const HOW_TO_SIGN_IN =
-  'Spymaster needs a Claude API sign-in. The person can run `ant auth login`, set ANTHROPIC_API_KEY before starting Claude Code, or put a key in the plugin\'s options. A rehearsal works without one: send_mission with rehearsal set to true.'
+  'Spymaster needs a Claude API sign-in. The person can run `ant auth login`, put a key in the plugin\'s options, or set SPYMASTER_API_KEY before starting Claude Code. A rehearsal works without one: send_mission with rehearsal set to true.'
 
 export class SignInNeeded extends Error {
   constructor() {
@@ -70,7 +73,7 @@ export function signIn(apiKey: string): () => Promise<Credential> {
     if (apiKey) return { kind: 'key', value: apiKey }
     if (!token || token.until < Date.now()) {
       token = undefined
-      const ran = await run(['ant', 'auth', 'print-credentials', '--access-token'], { timeoutMs: 20_000 }).catch(() => undefined)
+      const ran = await start(['ant', 'auth', 'print-credentials', '--access-token'], process.env, { timeoutMs: 20_000 }).catch(() => undefined)
       const value = ran?.exitCode === 0 ? ran.stdout.trim() : ''
       if (!value) throw new SignInNeeded()
       token = { value, until: Date.now() + TOKEN_MS }
@@ -79,12 +82,16 @@ export function signIn(apiKey: string): () => Promise<Credential> {
   }
 }
 
-const run: Computer['run'] = (argv, { env, stdin, timeoutMs = 30_000 } = {}) =>
+/** Git can run programs of a repository's choosing, and none of them needs a key. */
+const run: Computer['run'] = (argv, more) =>
+  start(argv, Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(SPYMASTER|ANTHROPIC)_/i.test(name))), more)
+
+const start = (argv: string[], around: NodeJS.ProcessEnv, { env, stdin, timeoutMs = 30_000 }: Parameters<Computer['run']>[1] = {}): ReturnType<Computer['run']> =>
   new Promise((resolve, reject) => {
     const child = execFile(
       argv[0]!,
       argv.slice(1),
-      { env: { ...process.env, ...env }, timeout: timeoutMs, maxBuffer: 256 * 1024 * 1024, windowsHide: true },
+      { env: { ...around, ...env }, timeout: timeoutMs, maxBuffer: 256 * 1024 * 1024, windowsHide: true },
       (error, stdout, stderr) => {
         if (!error) resolve({ exitCode: 0, stdout, stderr })
         else if (typeof error.code === 'number') resolve({ exitCode: error.code, stdout, stderr })
@@ -102,7 +109,9 @@ export const thisComputer: Computer = {
   copy: (from, to) => copyFile(from, to),
   write: async (path, contents) => {
     await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, contents)
+    await rm(path, { force: true })
+    // Fails on anything that takes the name in between, a link too.
+    await writeFile(path, contents, { flag: 'wx' })
   },
   size: async path => (await stat(path)).size,
   look: async path => {

@@ -10,7 +10,7 @@
 import { CODE_FOLDER, OUTPUTS, PATCH, REPORT } from './dossier.ts'
 import { HOME_TOOLS } from './mission.ts'
 import {
-  fromBase64, text, toBase64, utf8,
+  cents, fromBase64, text, toBase64, utf8,
   type Agent, type AgentEvent, type CloudFile, type NewAgent, type NewSession, type OutgoingEvent, type Session, type Wire, type WireResponse,
 } from './wire.ts'
 
@@ -31,6 +31,8 @@ export type Pretend = Session & {
   script: Beat[]
   playedAt: number
   openAsk?: string
+  /** It ran into its budget, and waits for a higher one. */
+  isCapped?: boolean
   spent: number
   outputs: string[]
 }
@@ -73,22 +75,36 @@ export function openTrainingCloud({ now, speed = 1, story = rehearsal }: Trainin
     return event
   }
 
+  /** Brings a session to rest. As in the real cloud, this is the only time its events say what it has cost. */
+  const rest = (session: Pretend, at: number, why: Record<string, unknown>): void => {
+    emit(session, at, 'session.usage', { usage: usage(session, at), budget: session.budget })
+    emit(session, at, 'session.status_idle', { stop_reason: why, stop_details: null })
+    session.status = 'idle'
+  }
+
   const play = (session: Pretend): void => {
-    while (session.script.length && !session.openAsk) {
+    while (session.script.length && !session.openAsk && !session.isCapped) {
       const beat = session.script[0]!
       const at = session.playedAt + beat.after / speed
       if (at > now()) return
-      session.script.shift()
       session.playedAt = at
+      if (session.budget && session.spent >= cents(session.budget.max_list_cost)) {
+        session.isCapped = true
+        return rest(session, at, { type: 'budget_reached' })
+      }
+      session.script.shift()
       beat.effect?.()
       session.spent += beat.costs ?? 0
+      if (beat.type === 'session.status_idle') {
+        rest(session, at, (beat.fields?.['stop_reason'] as Record<string, unknown> | undefined) ?? { type: 'end_turn' })
+        continue
+      }
       const event = emit(session, at, beat.type, beat.fields)
-      if (beat.costs) emit(session, at, 'session.usage', { usage: usage(session, at), budget: session.budget })
+      session.status = 'running'
       if (beat.waits) {
         session.openAsk = event.id
-        emit(session, at, 'session.status_idle', { stop_reason: { type: 'requires_action', event_ids: [event.id] }, stop_details: null })
+        rest(session, at, { type: 'requires_action', event_ids: [event.id] })
       }
-      session.status = beat.type === 'session.status_idle' || beat.waits ? 'idle' : 'running'
     }
   }
 
@@ -110,15 +126,22 @@ export function openTrainingCloud({ now, speed = 1, story = rehearsal }: Trainin
         if (event.type === 'user.tool_confirmation' && event.result === 'deny') session.script.unshift(...afterRefusal())
         continue
       }
-      if (event.type === 'user.message' && session.openAsk) return refuse(400, 'The session is waiting for an answer to a tool call.')
-      emit(session, now(), event.type, event)
-      session.playedAt = now()
       if (event.type === 'user.interrupt') {
+        // Taken and ignored at the budget, and nothing to stop when it is at rest.
+        if (session.isCapped || (session.status === 'idle' && !session.openAsk)) continue
+        // The real one may come without an id too.
+        emit(session, now(), event.type, { ...event, id: '' })
+        session.playedAt = now()
         session.script = []
         delete session.openAsk
-        session.status = 'idle'
-        emit(session, now(), 'session.status_idle', { stop_reason: { type: 'end_turn' }, stop_details: null })
-      } else if (event.type === 'user.message') {
+        rest(session, now(), { type: 'end_turn' })
+        continue
+      }
+      if (session.openAsk) return refuse(400, 'The session is waiting for an answer to a tool call.')
+      if (session.isCapped) return refuse(400, 'The session has reached its budget. Raise or remove the budget to continue.')
+      emit(session, now(), event.type, event)
+      session.playedAt = now()
+      if (event.type === 'user.message') {
         session.script.push(...afterMessage())
       }
     }
@@ -132,22 +155,25 @@ export function openTrainingCloud({ now, speed = 1, story = rehearsal }: Trainin
     const session = id === undefined ? undefined : sessions.get(id)
 
     if (kind === 'agents') {
-      if (method === 'GET') return id ? found(agents.get(id)) : reply({ data: [...agents.values()], next_page: null })
+      if (method === 'GET') return id ? found(agents.get(id)) : page([...agents.values()], query)
       const known = id ? agents.get(id) : undefined
       if (id && !known) return missing()
-      const change = input as NewAgent
+      const { version, ...change } = input as NewAgent & { version?: number }
+      if (known && version !== known.version) return refuse(409, `The agent is at version ${known.version} by now.`)
+      if ((change.description?.length ?? 0) > MOST_DESCRIPTION) return refuse(400, `description: at most ${MOST_DESCRIPTION} characters.`)
+      if (Object.keys(change.metadata ?? {}).length > MOST_METADATA) return refuse(400, `metadata: at most ${MOST_METADATA} pairs.`)
       const agent: Agent = {
         ...(known ?? { id: nextId('agent'), description: null, metadata: {}, system: null, tools: [], version: 0 }),
         ...change,
         metadata: change.metadata ?? known?.metadata ?? {},
-        model: typeof change.model === 'string' ? { id: change.model } : change.model ?? known!.model,
+        model: withEffort(change.model, known?.model),
         version: (known?.version ?? 0) + 1,
       }
       agents.set(agent.id, agent)
       return reply(agent)
     }
     if (kind === 'environments') {
-      if (method === 'GET') return reply({ data: environments, next_page: null })
+      if (method === 'GET') return page(environments, query)
       const environment = { ...(input as { name: string }), id: nextId('env') }
       environments.push(environment)
       return reply(environment)
@@ -157,23 +183,26 @@ export function openTrainingCloud({ now, speed = 1, story = rehearsal }: Trainin
         const { name, bytes } = readUpload(body, headers['content-type'] ?? '')
         return reply(keep(name, bytes, 'application/octet-stream'))
       }
+      if (method === 'DELETE') return files.delete(id!) ? reply({ id, type: 'file_deleted' }) : missing()
       if (part === 'content') {
         const file = files.get(id!)
         return file ? { status: 200, text: '', base64: toBase64(file.bytes) } : missing()
       }
       const scope = sessions.get(query['scope_id'] ?? '')
       if (scope) play(scope)
-      return reply({ data: (scope?.outputs ?? []).map(file => strip(files.get(file)!)), next_page: null })
+      return page((scope?.outputs ?? []).map(file => strip(files.get(file)!)), query)
     }
     if (kind !== 'sessions') return missing()
 
     if (!id) {
       if (method === 'GET') {
-        const recent = [...sessions.values()].reverse()
+        const since = query['created_at[gte]']
+        const recent = [...sessions.values()].reverse().filter(one => !since || one.created_at >= since)
         recent.forEach(play)
-        return reply({ data: recent.map(present), next_page: null })
+        return page(recent.map(present), query)
       }
       const wanted = input as NewSession
+      if (Object.keys(wanted.metadata).length > MOST_METADATA) return refuse(400, `metadata: at most ${MOST_METADATA} pairs.`)
       const at = now()
       const created: Pretend = {
         id: nextId('sesn'), title: wanted.title, status: 'running', created_at: stamp(at), archived_at: null,
@@ -198,22 +227,56 @@ export function openTrainingCloud({ now, speed = 1, story = rehearsal }: Trainin
         return refusal ?? reply({ data: [] })
       }
       const since = query['created_at[gte]']
-      return reply({ data: session.events.filter(event => !since || (event.processed_at ?? '') >= since), next_page: null })
+      return page(session.events.filter(event => !since || (event.processed_at ?? '') >= since), query)
+    }
+    if (method === 'DELETE') {
+      if (session.status === 'running') return refuse(400, 'A session cannot be deleted while it is running.')
+      session.outputs.forEach(file => files.delete(file))
+      sessions.delete(session.id)
+      return reply({ id: session.id, type: 'session_deleted' })
     }
     if (method === 'POST') {
       const change = input as { budget?: Session['budget']; title?: string }
+      if (change.budget !== undefined && !session.budget) return refuse(400, 'A session made without a budget cannot be given one.')
+      if (change.budget && cents(change.budget.max_list_cost) <= session.spent) {
+        return refuse(400, 'budget: must be greater than what the session has already cost.')
+      }
       Object.assign(session, change)
       emit(session, now(), 'session.updated', change)
+      if (change.budget !== undefined && session.isCapped) {
+        delete session.isCapped
+        session.playedAt = now()
+        session.status = 'running'
+        emit(session, now(), 'session.status_running')
+      }
     }
     return reply(present(session))
   }
 
-  const present = ({ events: _events, script: _script, playedAt, openAsk: _ask, spent: _spent, outputs: _outputs, ...session }: Pretend): Session => ({
+  const present = ({ events: _events, script: _script, playedAt, openAsk: _ask, isCapped: _capped, spent: _spent, outputs: _outputs, ...session }: Pretend): Session => ({
     ...session,
     usage: usage({ ...session, spent: _spent } as Pretend, playedAt),
   })
 
   return { wire, sessions, files, agents }
+}
+
+const MOST_DESCRIPTION = 2048
+const MOST_METADATA = 16
+
+/** A model without an effort keeps the one the agent has, as long as the model is the same. */
+function withEffort(wanted: NewAgent['model'] | undefined, known: Agent['model'] | undefined): { id: string } {
+  const before = typeof known === 'string' ? { id: known } : known
+  if (wanted === undefined) return before!
+  const next = typeof wanted === 'string' ? { id: wanted } : wanted
+  return before?.id === next.id ? { ...before, ...next } : next
+}
+
+/** One page of a list. The mark of the next one is where it starts. */
+function page(list: unknown[], query: Record<string, string>): WireResponse {
+  const start = Number(query['page'] ?? 0)
+  const end = start + Number(query['limit'] ?? 100)
+  return reply({ data: list.slice(start, end), next_page: end < list.length ? String(end) : null })
 }
 
 const strip = ({ bytes: _bytes, ...file }: CloudFile & { bytes: Uint8Array }): CloudFile => file

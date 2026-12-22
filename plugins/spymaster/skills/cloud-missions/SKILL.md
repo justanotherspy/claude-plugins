@@ -61,7 +61,7 @@ Where this session supports MCP events, subscribe to `mission.needs_you` and `mi
 4. Tell the person what it did, what you would change, and any file marked as able to run by itself.
 5. Apply it with `git apply` once they agree, and run the tests.
 
-If it fell short, `message_mission` sends it on again with your notes, under the same cap.
+If it fell short, `message_mission` sends it on again with your notes, under the same cap. One that stopped at its cap takes no notes until the person raises it.
 
 ## Turn a subagent into a Managed Agent
 
@@ -74,6 +74,7 @@ It answers with what did not carry over, such as MCP servers, hooks and permissi
 
 ## When something is wrong
 
-- **No sign-in**: the person runs `ant auth login`, or sets `ANTHROPIC_API_KEY` before starting Claude Code, or fills in the plugin's options. Do not ask them to paste a key here.
+- **No sign-in**: the person runs `ant auth login`, or sets `SPYMASTER_API_KEY` before starting Claude Code, or fills in the plugin's options. Do not ask them to paste a key here.
 - **This is a Claude Code cloud session**: calls to Managed Agents are blocked there. It needs Claude Code on their own computer. A rehearsal works anywhere.
 - **A mission stopped at its cap**: the person can raise it in the panel. You cannot.
+- **The folder is not a git repository**: there is no code to send. Ask whether to run `git init`, or set `send_code` to false and put what the agent needs in the brief.

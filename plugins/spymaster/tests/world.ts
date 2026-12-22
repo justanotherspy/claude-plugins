@@ -8,7 +8,7 @@ import type { ModelForkResult, On, UiPane } from 'claude-code'
 import { mock } from 'claude-code/testing'
 
 import { openTrainingCloud, type Beat, type Leave, type TrainingCloud } from '../lib/training.ts'
-import { toBase64, utf8 } from '../lib/wire.ts'
+import { fromBase64, toBase64, utf8 } from '../lib/wire.ts'
 
 export const ROOT = '/work/project'
 const NOTHING = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
@@ -49,8 +49,14 @@ export type World = {
   isOpen: boolean
   /** The API answers every write with a failure. */
   isDown: boolean
+  /** The API does what a write to an address with this end asks, and its answer is lost. */
+  isLosing: string | undefined
+  /** The folder this window is in. */
+  root: string
+  /** Where links lead: a path that is one, and the path it leads to. */
+  links: Map<string, string>
   /** What Claude answers a fork with; nothing means there is no conversation yet. */
-  fork: ((prompt: string) => string) | undefined
+  fork: ((prompt: string) => string | Promise<string>) | undefined
   /** Lets time pass, a second at a time, as a session does. */
   pass: (seconds: number) => Promise<void>
 }
@@ -65,7 +71,7 @@ export function world(on: On, { env = { ANTHROPIC_API_KEY: 'test-key' }, story }
     clock, cloud,
     files: new Map(), store: new Map(), calls: [], ran: [], commands: [],
     focused: [], notes: [], toasts: [], prompts: [], statuses: [], taken: [],
-    isPlaced: true, isOpen: false, isDown: false, fork: undefined,
+    isPlaced: true, isOpen: false, isDown: false, isLosing: undefined, root: ROOT, links: new Map(), fork: undefined,
     pass: async seconds => {
       for (let second = 0; second < seconds; second++) await clock.advance(1000)
     },
@@ -74,7 +80,7 @@ export function world(on: On, { env = { ANTHROPIC_API_KEY: 'test-key' }, story }
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('session.id', () => ({ value: 'window-1' }))
-  on('session.root', () => ({ value: ROOT }))
+  on('session.root', () => ({ value: it.root }))
   on('session.redact', (_, e) => ({ value: e.text.replaceAll('hunter2', '[redacted]') }))
   on('command.register', (_, e) => {
     if ([e.name, ...(e.aliases ?? [])].some(name => it.taken.includes(name))) throw new Error(`"/${e.name}" refused: a name is taken`)
@@ -96,8 +102,8 @@ export function world(on: On, { env = { ANTHROPIC_API_KEY: 'test-key' }, story }
   on('ui.status', (_, e) => (it.statuses.push(e.text), { value: undefined }))
   on('prompt.submit', (_, e) => (it.prompts.push(e.text), { text: e.text }))
 
-  on('model.fork', (_, e) => {
-    const value: ModelForkResult = it.fork ? { isAnswered: true, text: it.fork(e.prompt), usage: NOTHING } : { isAnswered: false, reason: 'nothing-to-fork' }
+  on('model.fork', async (_, e) => {
+    const value: ModelForkResult = it.fork ? { isAnswered: true, text: await it.fork(e.prompt), usage: NOTHING } : { isAnswered: false, reason: 'nothing-to-fork' }
     return { value }
   })
 
@@ -111,7 +117,7 @@ export function world(on: On, { env = { ANTHROPIC_API_KEY: 'test-key' }, story }
   on('store.delete', (_, e) => (it.store.delete(e.key), { value: undefined }))
   on('store.keys', () => ({ value: [...it.store.keys()] }))
 
-  const isFolder = (path: string) => [...it.files.keys()].some(file => file.startsWith(`${path}/`))
+  const isFolder = (path: string) => path === ROOT || path === it.root || [...it.files.keys()].some(file => file.startsWith(`${path}/`))
   const need = (path: string): string => {
     const text = it.files.get(path)
     if (text === undefined) throw new Error(`ENOENT: ${path}`)
@@ -124,10 +130,30 @@ export function world(on: On, { env = { ANTHROPIC_API_KEY: 'test-key' }, story }
     const bytes = utf8(text).subarray(e.offset ?? 0, e.length === undefined ? undefined : (e.offset ?? 0) + e.length)
     return { value: { base64: toBase64(bytes) } }
   })
-  on('fs.write', (_, e) => (it.files.set(e.path, e.text), { value: undefined }))
-  on('fs.stat', (_, e) => ({
-    value: { kind: it.files.has(e.path) ? 'file' : isFolder(e.path) ? 'dir' : 'other', size: utf8(it.files.get(e.path) ?? '').length, mtimeMs: 0, isLink: false, version: 1, ...(e.resolve ? { realPath: e.path } : {}) },
-  }))
+  const isThere = (path: string) => it.files.has(path) || it.links.has(path) || isFolder(path)
+  on('fs.write', (_, e) => {
+    if (e.ifVersion === undefined) return (it.files.set(e.path, e.text), { value: undefined })
+    if (it.links.has(e.path)) throw new Error(`ELOOP: ${e.path}`)
+    if (isThere(e.path)) return { value: { isSet: false, version: 1 } }
+    it.files.set(e.path, e.text)
+    return { value: { isSet: true, version: 1 } }
+  })
+  on('fs.remove', (_, e) => {
+    if (!isThere(e.path)) throw new Error(`ENOENT: ${e.path}`)
+    it.files.delete(e.path)
+    it.links.delete(e.path)
+    return { value: undefined }
+  })
+  on('fs.stat', (_, e) => {
+    if (!isThere(e.path)) throw new Error(`ENOENT: ${e.path}`)
+    return {
+      value: {
+        kind: it.files.has(e.path) ? 'file' : isFolder(e.path) ? 'dir' : 'other',
+        size: utf8(it.files.get(e.path) ?? '').length, mtimeMs: 0, isLink: it.links.has(e.path), version: 1,
+        ...(e.resolve ? { realPath: it.links.get(e.path) ?? e.path } : {}),
+      },
+    }
+  })
   on('fs.list', (_, e) => {
     const names = [...it.files].filter(([path]) => path.startsWith(`${e.path}/`) && !path.slice(e.path.length + 1).includes('/'))
     return { value: names.map(([path, text]) => ({ name: path.slice(e.path.length + 1), kind: 'file' as const, size: text.length, mtimeMs: 0, isLink: false })) }
@@ -147,8 +173,10 @@ export function world(on: On, { env = { ANTHROPIC_API_KEY: 'test-key' }, story }
     const { method = 'GET', headers = {}, body } = init ?? {}
     it.calls.push({ url, method, headers: headers as Record<string, string>, body: typeof body === 'string' ? (JSON.parse(body) as unknown) : body })
     if (it.isDown && method === 'POST') return { value: { status: 500, ok: false, headers: {}, text: '' } }
-    const { status, text } = await cloud.wire({ url, method: method as 'GET', headers: headers as Record<string, string>, ...(body === undefined ? {} : { body: body as string }) })
-    return { value: { status, ok: status < 300, headers: {}, text } }
+    const isLost = method === 'POST' && it.isLosing !== undefined && url.endsWith(it.isLosing)
+    const { status, text, base64 } = await cloud.wire({ url, method: method as 'GET', headers: headers as Record<string, string>, ...(body === undefined ? {} : { body: body as string }) })
+    if (isLost) throw new Error('fetch failed')
+    return { value: { status, ok: status < 300, headers: {}, text: base64 === undefined ? text : new TextDecoder().decode(fromBase64(base64)) } }
   })
   return it
 }

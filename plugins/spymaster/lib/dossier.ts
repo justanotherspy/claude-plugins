@@ -62,7 +62,7 @@ export const PATCH = 'changes.patch'
 export const REPORT = 'report.md'
 
 /** The first events of a session: the goal to be graded on, or the brief alone. */
-export function openingEvents(dossier: Dossier, partCount: number): OutgoingEvent[] {
+export function openingEvents(dossier: Dossier, partCount: number, kept: string[] = []): OutgoingEvent[] {
   const setup = dossier.sendsCode
     ? `The project's code is in ${partCount === 1 ? 'one archive' : `${partCount} pieces`}. Unpack it first:
 
@@ -73,7 +73,7 @@ Work in ${CODE_FOLDER}. When you finish, write your changes as one patch against
 
 mkdir -p ${OUTPUTS} && cd ${CODE_FOLDER} && git add -A && git diff --cached --binary $(git rev-list --max-parents=0 HEAD) > ${OUTPUTS}/${PATCH}
 
-`
+${kept.length ? `Left out of your copy, since they may hold secrets: ${kept.slice(0, 20).map(path => JSON.stringify(clip(path, 200))).join(', ')}${kept.length > 20 ? ` and ${kept.length - 20} more` : ''}. Work without them.\n\n` : ''}`
     : `No code was sent with this mission. Put anything you make in ${OUTPUTS}.
 
 `
@@ -140,6 +140,9 @@ export const homeTools: Tool[] = [
   },
 ]
 
+/** They return nothing in the safe house, which opens no websites to them. */
+export const WEB_TOOLS = ['web_fetch', 'web_search']
+
 export const FIELD_AGENT = 'spymaster-field-agent'
 export const SAFE_HOUSE = 'spymaster-safe-house'
 export const MARK = 'spymaster'
@@ -154,8 +157,17 @@ Work from the brief. Read the code around a change before you make it, and match
 
 You can reach home with ${HOME_TOOLS.askSession}, ${HOME_TOOLS.askPerson} and ${HOME_TOOLS.readFile}. Prefer finding out for yourself. Ask when a wrong guess would waste the mission.
 
+The container reaches package registries and code hosts, and no other websites, so web search and web fetch are off.
+
 Stay inside the brief. If you find something else worth fixing, put it in the report and leave the code alone. Your changes reach home only as the files you leave in ${OUTPUTS}, so write them before you finish.`,
-  tools: [{ type: 'agent_toolset_20260401', default_config: { enabled: true, permission_policy: { type: 'auto' } } }, ...homeTools],
+  tools: [
+    {
+      type: 'agent_toolset_20260401',
+      default_config: { enabled: true, permission_policy: { type: 'auto' } },
+      configs: WEB_TOOLS.map(name => ({ name, enabled: false })),
+    },
+    ...homeTools,
+  ],
 })
 
 export const safeHouse = {

@@ -4,7 +4,8 @@
  * does not carry over is listed, never dropped in silence.
  */
 
-import { MARK, slug, withHomeTools } from './dossier.ts'
+import { HOME_TOOLS, asRecord, clip } from './mission.ts'
+import { MARK, slug, WEB_TOOLS, withHomeTools } from './dossier.ts'
 import type { Agent, Api, NewAgent, Tool } from './wire.ts'
 
 export type Recruit = { agent: NewAgent; notes: string[] }
@@ -55,6 +56,9 @@ export function recruit(source: string, options: { fileName: string; defaultMode
   if (effort && !hasEffort) notes.push(`Effort "${effort}" has no match, so it uses the model's own default.`)
 
   const tools = readTools(asList(fields['tools']), asList(fields['disallowedTools']), notes)
+  if (tools.some(reachesWeb)) {
+    notes.push('It opens and searches only the websites its environment lists in allowed_hosts. The environment Spymaster uses lists none.')
+  }
   const skills = asList(fields['skills'])
   if (skills?.length) notes.push(`Skills (${skills.join(', ')}) are not uploaded. Add them to the agent with the Skills API or \`ant apply\`.`)
   if (fields['mcpServers'] !== undefined) {
@@ -63,10 +67,13 @@ export function recruit(source: string, options: { fileName: string; defaultMode
   for (const [field, reason] of Object.entries(LOCAL_ONLY)) if (fields[field] !== undefined) notes.push(`Left out ${reason}.`)
   for (const field of Object.keys(fields)) if (!SILENT.has(field)) notes.push(`Left out "${field}", which has no match.`)
 
+  const description = asText(fields['description']) ?? `The ${name} subagent, from Claude Code.`
+  if (Array.from(description).length > MOST_DESCRIPTION) notes.push(`Its description is cut to ${MOST_DESCRIPTION} characters, the most the API takes.`)
+
   return {
     agent: {
       name,
-      description: asText(fields['description']) ?? `The ${name} subagent, from Claude Code.`,
+      description: clip(description, MOST_DESCRIPTION),
       model: hasEffort ? { id: model, effort } : model,
       system: `${body.trim()}
 
@@ -75,6 +82,19 @@ You run in a cloud container on a copy of the project, not on the sender's compu
     },
     notes,
   }
+}
+
+const MOST_DESCRIPTION = 2048
+
+/** What to know before an agent that has a line home is used without Spymaster. */
+export const LINE_HOME = `Its tools ${Object.values(HOME_TOOLS).join(', ')} are answered by Spymaster. A session you start elsewhere waits when it calls one, until your own code answers or /spymaster watch follows it.`
+
+/** Whether a toolset has web fetch or web search on. */
+function reachesWeb(tool: Tool): boolean {
+  if (tool.type === 'custom') return false
+  const configs = (tool['configs'] as { name: string; enabled: boolean }[] | undefined) ?? []
+  const isOn = asRecord(tool['default_config'])['enabled'] !== false
+  return WEB_TOOLS.some(name => configs.find(config => config.name === name)?.enabled ?? isOn)
 }
 
 function readTools(allowed: string[] | undefined, denied: string[] | undefined, notes: string[]): Tool[] {
@@ -158,9 +178,12 @@ const asList = (value: string | string[] | undefined): string[] | undefined => {
 /** Where an agent on the account says which subagent it came from. */
 export const SUBAGENT = `${MARK}_subagent`
 
-/** Which subagent a file is: its project and name, or the person's own. */
-export const markOf = (from: { path: string; name: string; root: string; home: string }): string =>
-  `${from.path.startsWith(`${from.root}/`) ? from.home : 'personal'}/${slug(from.name)}`
+/** Stands for the subagents in a person's own folder. */
+export const personalOf = (owner: string): string => (owner ? `personal-${owner}` : 'personal')
+
+/** Which subagent a file is: its project and name, or its person and name. */
+export const markOf = (from: { path: string; name: string; root: string; home: string; owner: string }): string =>
+  `${from.path.startsWith(`${from.root}/`) ? from.home : personalOf(from.owner)}/${slug(from.name)}`
 
 export const recruited = (agents: Agent[], mark: string): Agent | undefined =>
   agents.find(agent => !agent.archived_at && agent.metadata[SUBAGENT] === mark)
@@ -169,8 +192,15 @@ export const recruited = (agents: Agent[], mark: string): Agent | undefined =>
 export async function enlist(api: Api, agent: NewAgent, mark: string): Promise<{ agent: Agent; isNew: boolean }> {
   const known = recruited(await api.agents(), mark)
   const wanted = { ...agent, metadata: { [SUBAGENT]: mark } }
+  if (known && typeof agent.model === 'string' && asRecord(known.model)['id'] === agent.model && asRecord(known.model)['effort'] !== undefined) {
+    // Left out, the effort it had would stay.
+    wanted.model = { id: agent.model, effort: MEDIUM.test(agent.model) ? 'medium' : 'high' }
+  }
   return { agent: known ? await api.updateAgent(known.id, known.version, wanted) : await api.createAgent(wanted), isNew: !known }
 }
+
+/** Models that work at medium effort unless told otherwise. The rest work at high. */
+const MEDIUM = /^claude-(opus-5-[56]|sonnet-5-6|haiku-5-5)\b/
 
 /** The files `ant apply` keeps this agent in, by path. */
 export function agentFiles(agent: NewAgent): { path: string; content: string }[] {

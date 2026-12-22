@@ -6,15 +6,15 @@ import * as z from 'zod'
 
 import { HIGHEST_CAP, LOWEST_CAP, MARK, readCap, slug } from '../../lib/dossier.ts'
 import { hideKeys } from '../../lib/home.ts'
-import { asRecord, clip, isOver, money, type Ask, type Mission } from '../../lib/mission.ts'
-import { agentFiles, enlist, markOf, recruit, recruited } from '../../lib/recruit.ts'
+import { asRecord, clip, isOver, money, turnDown, type Ask, type Mission } from '../../lib/mission.ts'
+import { agentFiles, enlist, LINE_HOME, markOf, recruit, recruited } from '../../lib/recruit.ts'
 import { explain, text, type Agent } from '../../lib/wire.ts'
 import { missionEvents } from './events.ts'
 import type { Fleet, Plan } from './fleet.ts'
 import { NotFound } from './fleet.ts'
 import { agentSkills } from './skills.ts'
-import { missionTasks, POLL_MS, showsForms } from './tasks.ts'
-import { haulLine, headline, quoted, standing } from './words.ts'
+import { missionTasks, POLL_MS, SHOWS_FORMS, showsForms } from './tasks.ts'
+import { haulLine, headline, quoted, standing, type Channel } from './words.ts'
 
 /** The plugin's version. A test holds it to plugin.json. */
 export const VERSION = '0.1.0'
@@ -34,17 +34,19 @@ const mission = z.string().min(1).describe('The mission: its codename, such as "
 
 export function station(fleet: Fleet, store = missionTasks(fleet)): McpServer {
   const { settings, computer } = fleet
-  const tasks = new TasksExtension(store, { defaultTtlMs: null, defaultPollIntervalMs: POLL_MS })
+  const tasks = new TasksExtension(store, { defaultTtlMs: null, defaultPollIntervalMs: POLL_MS, principal: ctx => (canAsk(ctx) ? SHOWS_FORMS : undefined) })
+  const skills = agentSkills(fleet)
   const server = new McpServer(
     { name: 'spymaster', title: 'Spymaster', version: VERSION },
-    { instructions: INSTRUCTIONS, extensions: [tasks, missionEvents(fleet), agentSkills(fleet)] },
+    { instructions: INSTRUCTIONS, extensions: [tasks, missionEvents(fleet), skills.extension] },
   )
-  /** Missions whose questions the mod's panel puts to the person. */
-  const onPanel = new Set<string>()
-  const usesPanel = (one: Mission) => onPanel.has(one.id)
+  /** Missions whose questions become forms, by way of their task. */
+  const onForms = new Set<string>()
+  const channelOf = ({ id }: Mission): Channel => (fleet.isOnPanel(id) ? 'panel' : onForms.has(id) ? 'form' : 'none')
 
-  const canAsk = (ctx: ServerContext): boolean =>
-    showsForms(asRecord(ctx.mcpReq.envelope)['io.modelcontextprotocol/clientCapabilities'] ?? server.server.getClientCapabilities())
+  function canAsk(ctx: ServerContext): boolean {
+    return showsForms(asRecord(ctx.mcpReq.envelope)['io.modelcontextprotocol/clientCapabilities'] ?? server.server.getClientCapabilities())
+  }
 
   /** Turns what goes wrong into words Claude can act on. */
   const trying = async <T>(work: () => Promise<T>): Promise<T | CallToolResult> => {
@@ -73,18 +75,23 @@ Its report and patch are saved in .spymaster/ in the project, which git ignores.
         send_code: z.boolean().default(true).describe('Whether the project\'s code goes along.'),
         rehearsal: z.boolean().default(false).describe('A free practice run with a pretend agent. Nothing leaves this computer. Use it when the person wants to see how missions work.'),
         panel: z.boolean().default(false).describe('Set by the Spymaster panel. Leave it out.'),
+        folder: z.string().max(4_096).optional().describe('Set by the Spymaster panel. Leave it out.'),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     async (input, ctx) =>
       trying(async () => {
+        const { signal } = ctx.mcpReq
         const start = async (sent: Mission, kept: string[]) => {
-          if (input.panel) onPanel.add(sent.id)
-          if (declaresTasksExtension(ctx)) return tasks.create(ctx, { context: { mission: sent.id, usesPanel: input.panel }, ttlMs: null, pollIntervalMs: POLL_MS })
+          if (declaresTasksExtension(ctx)) {
+            if (canAsk(ctx)) onForms.add(sent.id)
+            return tasks.create(ctx, { context: { mission: sent.id }, ttlMs: null, pollIntervalMs: POLL_MS })
+          }
           const isAsking = input.panel ? 'Its questions go to the person in the Spymaster panel.' : 'Look in on it with check_mission now and then, since it may stop to ask something.'
           return said(`${sent.codename} is on its way (${sent.id}). ${isAsking}${kept.length ? `\n\nKept home, as possible secrets: ${kept.slice(0, 10).map(path => JSON.stringify(path)).join(', ')}.` : ''}`)
         }
         if (input.rehearsal) return start(await fleet.rehearse(), [])
+        if (settings.confirms && !canAsk(ctx)) return failed(NO_FORMS)
 
         const plan: Plan = {
           title: clip(input.title.replace(/\s+/g, ' ').trim(), 80),
@@ -97,7 +104,10 @@ Its report and patch are saved in .spymaster/ in the project, which git ignores.
           const agent = await fleet.account.agent(input.agent_id)
           Object.assign(plan, { agentId: agent.id, agentName: clip(agent.name, 60) })
         }
-        if (settings.confirms && canAsk(ctx)) {
+        const root = await fleet.folderFor(input.folder)
+        // Known before the person is asked, so that the form does not promise code that is not there.
+        if (plan.sendsCode) await fleet.codeOf(root)
+        if (settings.confirms) {
           const answer = inputResponse(ctx.mcpReq.inputResponses, 'send')
           if (answer.kind !== 'elicit') return inputRequired({ inputRequests: { send: confirmation(plan) } })
           const cap = readCap(String(asRecord(answer.action === 'accept' ? answer.content : undefined)['cap'] ?? ''))
@@ -106,7 +116,12 @@ Its report and patch are saved in .spymaster/ in the project, which git ignores.
         } else if (plan.cap > settings.cap) {
           return failed(`The person's setting allows ${money(settings.cap * 100)} a mission. Send it with that, or ask them to raise the cap in the Spymaster plugin's options.`)
         }
-        const { mission: sent, kept } = await fleet.send(plan)
+        const { mission: sent, kept } = await fleet.send(plan, { root, isOnPanel: input.panel, signal })
+        if (signal.aborted) {
+          // Called off in the moment it started, so nobody hears of it any more.
+          await fleet.stop(sent.id)
+          return failed(`${sent.codename} was called off just as it started, and has been stopped.`)
+        }
         return start(sent, kept)
       }),
   )
@@ -125,8 +140,11 @@ Its report and patch are saved in .spymaster/ in the project, which git ignores.
     async ({ mission: name, wait_seconds }, ctx) =>
       trying(async () => {
         if (name === undefined) {
-          const all = await fleet.scan()
-          return said(all.length ? all.map(one => `- ${headline(one)}`).join('\n') : 'No missions in this project in the last week.')
+          const { missions, trouble } = await fleet.survey()
+          if (trouble && !missions.length) throw trouble
+          const list = missions.map(one => `- ${headline(one)}`)
+          if (trouble) list.push('', `The account could not be read, so other missions may be missing. ${explain(trouble)}`)
+          return said(list.length ? list.join('\n') : 'No missions in this project in the last week.')
         }
         let one = await fleet.find(name)
         const until = Date.now() + wait_seconds * 1000
@@ -134,7 +152,7 @@ Its report and patch are saved in .spymaster/ in the project, which git ignores.
           await new Promise(resolve => setTimeout(resolve, Math.min(4_000, until - Date.now())))
           one = await fleet.look(one.id)
         }
-        return said(standing(one, usesPanel(one), Date.now()))
+        return said(standing(one, channelOf(one), Date.now()))
       }),
   )
 
@@ -142,7 +160,7 @@ Its report and patch are saved in .spymaster/ in the project, which git ignores.
     'message_mission',
     {
       title: 'Message a mission',
-      description: 'Send a cloud agent a message, or answer the question it is stopped on. For a decision that is the person\'s, ask them first and pass on what they said. A message to a finished mission sends it on again, under the same cap.',
+      description: 'Send a cloud agent a message, or answer the question it is stopped on. For a decision that is the person\'s, ask them first and pass on what they said. A message to a finished mission sends it on again, under the same cap. One that stopped at its cap takes no messages until the person raises the cap in /spymaster.',
       inputSchema: z.object({
         mission,
         message: z.string().min(1).max(20_000).describe('Plain words for the agent. Leave out passwords, keys and personal details.'),
@@ -154,7 +172,7 @@ Its report and patch are saved in .spymaster/ in the project, which git ignores.
       trying(async () => {
         const one = await fleet.find(name)
         if (!fleet.isOurs(one.id)) return failed(NOT_OURS)
-        const words = hideKeys(message.trim())
+        const words = message.trim()
         const open = one.asks.filter(isQuestion)
         const ask = question_id === undefined ? open[0] : open.find(other => other.id === question_id)
         if (question_id !== undefined && !ask) return failed('That question is not open. check_mission shows the ones that are.')
@@ -163,7 +181,16 @@ Its report and patch are saved in .spymaster/ in the project, which git ignores.
           const isFirst = await fleet.answer(one.id, ask, { type: 'user.custom_tool_result', custom_tool_use_id: ask.id, content: text(words) })
           return said(isFirst ? `${one.codename} has the answer and is working again.` : 'Someone answered that question first, so this answer was not used.')
         }
+        const [approval] = one.asks.filter(other => other.kind === 'approve')
+        if (approval && one.isTraining && channelOf(one) === 'none') {
+          // Nothing runs in a rehearsal, and without a form or a panel nobody could finish one.
+          const isAllowed = /^\W*allow\b/i.test(words)
+          if (!isAllowed && !/^\W*refuse\b/i.test(words)) return failed('Ask the person, then send "allow" or "refuse" and nothing else.')
+          await fleet.answer(one.id, approval, isAllowed ? { type: 'user.tool_confirmation', tool_use_id: approval.id, result: 'allow' } : turnDown(approval, 'The person who sent you said no to this.'))
+          return said(`${one.codename} has the answer and is working again.`)
+        }
         if (one.asks.length) return failed(`${one.codename} is waiting for the person's permission, and takes no messages until they give or refuse it.`)
+        if (one.status === 'capped') return failed(`${one.codename} has spent its cap${one.capCents === undefined ? '' : ` of ${money(one.capCents)}`} and takes no messages. The person can raise the cap in /spymaster, and it then goes on by itself. bring_home fetches what it left so far.`)
         await fleet.say(one.id, words)
         return said(`${one.codename} has the message${isOver(one) ? ' and is out again' : ''}.`)
       }),
@@ -182,7 +209,8 @@ Its report and patch are saved in .spymaster/ in the project, which git ignores.
         const one = await fleet.find(name)
         if (!fleet.isOurs(one.id)) return failed(NOT_OURS)
         if (isOver(one)) return said(`${one.codename} is over already. ${headline(one)}`)
-        return said(headline(await fleet.stop(one.id)))
+        const after = await fleet.stop(one.id)
+        return said(isOver(after) ? headline(after) : `${one.codename} was told to stop. It is over once the agents working for it have stopped too. ${headline(after)}`)
       }),
   )
 
@@ -198,6 +226,7 @@ Its report and patch are saved in .spymaster/ in the project, which git ignores.
       trying(async () => {
         const { id } = await fleet.find(name)
         const one = await fleet.bring(id)
+        if (!isOver(one)) return said(`${one.codename} is still out, and what it leaves can be fetched once it is over. ${headline(one)}`)
         const report = one.haul?.report
         return said([headline(one), haulLine(one), ...(report ? [quoted('report.md', report)] : [])].join('\n\n'))
       }),
@@ -243,14 +272,16 @@ Its report and patch are saved in .spymaster/ in the project, which git ignores.
         const left = notes.length ? `\n\nWhat changed on the way:\n${notes.map(note => `- ${note}`).join('\n')}` : '\n\nEverything carried over.'
         if (save === 'account') {
           const { agent: made, isNew } = await enlist(fleet.account, agent, file.mark)
-          return said(`${agent.name} is on the account as ${made.id}, ${isNew ? 'new' : `updated to version ${made.version}`}. Send it with send_mission and that agent_id.${left}`)
+          skills.forget()
+          server.sendResourceListChanged()
+          return said(`${agent.name} is on the account as ${made.id}, ${isNew ? 'new' : `updated to version ${made.version}`}. Send it with send_mission and that agent_id.${left}\n\n${LINE_HOME}`)
         }
         const files = agentFiles(agent)
         const there: string[] = []
         for (const { path } of files) if (await computer.exists(`${settings.root}/${path}`)) there.push(path)
         if (there.length) return failed(`${there.join(' and ')} already there, so nothing was written. Ask the person before replacing them.`)
         for (const { path, content } of files) await computer.write(`${settings.root}/${path}`, content)
-        return said(`Wrote ${files.map(({ path }) => path).join(' and ')}. \`ant apply --dry-run ${files.map(({ path }) => path).join(' ')}\` shows what they would create.${left}`)
+        return said(`Wrote ${files.map(({ path }) => path).join(' and ')}. \`ant apply --dry-run ${files.map(({ path }) => path).join(' ')}\` shows what they would create.${left}\n\n${LINE_HOME}`)
       }),
   )
 
@@ -261,10 +292,13 @@ Its report and patch are saved in .spymaster/ in the project, which git ignores.
       if (!(await computer.exists(folder))) continue
       for (const entry of await computer.list(folder)) {
         const path = `${folder}/${entry.name}`
-        if (entry.isFolder || !entry.name.endsWith('.md') || (await computer.size(path)) > 200_000) continue
-        const source = new TextDecoder().decode(await computer.readPart(path, 0, await computer.size(path)))
+        if (entry.isFolder || !entry.name.endsWith('.md')) continue
+        // A link that leads nowhere is no reason to leave out the others.
+        const file = await computer.look(path).catch(() => undefined)
+        if (!file?.isFile || file.size > 200_000) continue
+        const source = new TextDecoder().decode(await computer.readPart(path, 0, file.size))
         const made = recruit(source, { fileName: entry.name, defaultModel: settings.model })
-        const mark = markOf({ path, name: made.agent.name, root: settings.root, home: settings.home })
+        const mark = markOf({ path, name: made.agent.name, root: settings.root, home: settings.home, owner: settings.owner })
         if (found.some(one => one.mark === mark)) continue
         found.push({ name: made.agent.name, description: made.agent.description ?? '', mark, isPersonal: !mark.startsWith(`${settings.home}/`), recruit: made })
       }
@@ -275,19 +309,24 @@ Its report and patch are saved in .spymaster/ in the project, which git ignores.
   return server
 }
 
-const NOT_OURS = 'Spymaster did not send that session, so Claude can look at it but not steer it. The person can, from /spymaster watch.'
+const NOT_OURS = 'That session was not sent from this project, so Claude can look at it but not steer it. The person can, from /spymaster watch.'
+const NO_FORMS = 'Nothing was sent. The person is to see every mission Claude sends before it goes, and this client cannot show them a form. They can send it from /spymaster in Claude Code, or turn off "Ask before Claude sends a mission" in the Spymaster plugin\'s options (SPYMASTER_OPTION_CONFIRM=false where the server runs outside the plugin).'
 
 const isQuestion = (ask: Ask): boolean => ask.kind !== 'approve' && ask.kind !== 'file'
 
 const describeAgent = (agent: Agent): string => `- ${agent.id}: ${JSON.stringify(clip(agent.name, 60))}, ${JSON.stringify(clip(agent.description ?? 'no description', 200))}`
 
+const BRIEF_SHOWN = 900
+
 /** What the person agrees to before anything is spent. */
 // A terminal shows only the first few lines of this, so what it costs and what leaves the machine come first.
 function confirmation(plan: Plan) {
   const checks = plan.checks.length ? `\n\nA grader checks:\n${plan.checks.map(check => `- ${check}`).join('\n')}` : ''
+  const left = Array.from(plan.brief).length - BRIEF_SHOWN
+  const rest = left > 0 ? `\n\n(${left} more characters of the brief are not shown here. Ask Claude for all of it.)` : ''
   const parcel = plan.sendsCode ? 'It gets a copy of this project, without git-ignored files or secrets.' : 'No code goes with it.'
   return inputRequired.elicit({
-    message: `Send ${plan.agentName ?? 'a field agent'} on "${plan.title}"? Your Claude API account pays. ${parcel}\n\n${clip(plan.brief, 900)}${checks}`,
+    message: `Send ${plan.agentName ?? 'a field agent'} on "${plan.title}"? Your Claude API account pays. ${parcel}\n\n${clip(plan.brief, BRIEF_SHOWN)}${rest}${checks}`,
     requestedSchema: {
       type: 'object',
       properties: {

@@ -4,26 +4,28 @@ import type { RenderInput } from 'claude-code'
 
 import type { Dossier, Mission, MissionAsk, MissionLine, MissionStatus, SpymasterPage, SpymasterRecruit, SpymasterReply } from '../types'
 import { HIGHEST_CAP, readCap } from '../lib/dossier.ts'
+import { unshown } from '../lib/haul.ts'
 import { answerRows, signal, wave } from '../lib/look.ts'
-import { duration, isOver, money } from '../lib/mission.ts'
+import { clip, duration, isOver, money, say, STANDING } from '../lib/mission.ts'
+import { LINE_HOME } from '../lib/recruit.ts'
 import {
-  applyPatch, bringHome, clearTyped, decide, enter, entered, sign, foldDossier, go, halt, handOver, lead, loadRecruits, loadSessions, markRead, message, nextCap,
-  openDossier, raiseCap, readSessionId, readThrough, refused, sendAnswer, sendDossier, sendHomeFile, sendTraining, show, shownAt, trust, typed, watch, writeAgentFiles, writeBrief,
+  allow, applyPatch, bringHome, clearTyped, enter, entered, erase, sign, foldDossier, go, halt, handOver, lead, loadRecruits, loadSessions, markRead, message, messageField, nextCap,
+  openDossier, raiseCap, readSessionId, readThrough, refuse, refused, rewriteBrief, sendAnswer, sendDossier, sendHomeFile, sendTraining, show, shownAt, trust, typed, watch, writeAgentFiles,
 } from './actions.ts'
 import type { Engine } from './cloud.ts'
-import { forget, later, needsPerson, PANE, sendResult, start, tell } from './desk.ts'
+import { draftAnswer, forget, isMetAtOnce, later, needsPerson, offerFile, PANE, sendResult, start, tell } from './desk.ts'
 import { editDossier, readBusy, readDiffs, readDossier, readIsOpen, readMissions, readNotice, readNow, readPage, readRecruits, readReplies, readRoster, readSessions } from './state.ts'
 
 type Ui = ReturnType<Engine['ui']['resolve']>
 type Shown = { ui: Ui; columns: number; rows: number; isTerminal: boolean }
 
-const STATUS: Record<MissionStatus, { word: string; color: 'claude' | 'warning' | 'success' | 'error' | 'inactive' }> = {
-  running: { word: 'working', color: 'claude' },
-  'needs-you': { word: 'needs an answer', color: 'warning' },
-  done: { word: 'back', color: 'success' },
-  stopped: { word: 'stopped', color: 'inactive' },
-  capped: { word: 'at its cap', color: 'warning' },
-  failed: { word: 'failed', color: 'error' },
+const COLOR: Record<MissionStatus, 'claude' | 'warning' | 'success' | 'error' | 'inactive'> = {
+  running: 'claude',
+  'needs-you': 'warning',
+  done: 'success',
+  stopped: 'inactive',
+  capped: 'warning',
+  failed: 'error',
 }
 
 const CONSOLE = 'https://platform.claude.com/workspaces/default/agents/sessions/'
@@ -53,6 +55,8 @@ async function draw($: Engine, shown: Shown, view: SpymasterPage) {
       return missionPage($, shown, view.id)
     case 'patch':
       return patchPage($, shown, view.id)
+    case 'erase':
+      return erasePage($, shown, view.id)
     case 'dossier':
       return dossierPage($, shown)
     case 'recruits':
@@ -70,6 +74,7 @@ async function station($: Engine, { ui, columns }: Shown) {
   const { Box, Button, Text } = ui
   const list = await readMissions($)
   const at = await readNow($)
+  const draft = await readDossier($)
   const out = list.filter(mission => !isOver(mission))
   const spent = list.filter(mission => !mission.isTraining).reduce((sum, mission) => sum + mission.spentCents, 0)
   const next = list.find(needsPerson) ?? list.find(mission => isOver(mission) && !mission.isRead)
@@ -88,17 +93,18 @@ async function station($: Engine, { ui, columns }: Shown) {
             A mission is a job for a Claude agent in the cloud. It gets a brief and a copy of this project, works on its own, and comes back
             with a patch and a report.
           </Text>
-          <Text dimColor>The rehearsal shows the whole thing in about a minute. It is free, needs no key, and sends nothing anywhere.</Text>
+          <Text dimColor>The rehearsal shows the whole thing in about a minute. It is free and needs no key: the cloud in it is a pretend one, on this computer.</Text>
         </Box>
       )}
+      {/* VS Code and the mobile apps draw a button's label and not what is in it, so the label says it all. */}
       {list.map(mission => (
         <Box key={mission.id} flexDirection="column">
-          <Button key={`open-${mission.id}`} plain label={`${mission.codename}: ${mission.title}`} onPress={() => go($, { at: 'mission', id: mission.id })}>
+          <Button key={`open-${mission.id}`} plain label={`${mission.codename}, ${STANDING[mission.status]}, ${costOf(mission)}: ${mission.title}`} onPress={() => go($, { at: 'mission', id: mission.id })}>
             <Box flexDirection="column">
               <Box gap={1}>
-                <Text color={STATUS[mission.status].color}>{isOver(mission) ? '○' : '●'}</Text>
+                <Text color={COLOR[mission.status]}>{isOver(mission) ? '○' : '●'}</Text>
                 <Text weight="bold">{mission.codename}</Text>
-                <Text color={STATUS[mission.status].color}>{STATUS[mission.status].word}</Text>
+                <Text color={COLOR[mission.status]}>{STANDING[mission.status]}</Text>
               </Box>
               <Text wrap="truncate-end">  {mission.title}</Text>
               <Box gap={1}>
@@ -116,7 +122,7 @@ async function station($: Engine, { ui, columns }: Shown) {
         <Button
           key="send"
           hotkey="s"
-          label="Send a mission"
+          label={draft ? 'Go on with the dossier' : 'Send a mission'}
           variant={list.length ? 'primary' : 'secondary'}
           onPress={async () => {
             await openDossier($, '')
@@ -160,10 +166,11 @@ async function station($: Engine, { ui, columns }: Shown) {
 /** The clock ticks only while something is out, so a mission's own events may be ahead of it. */
 const clockOf = (mission: Mission, at: number) => Math.max(at, mission.beats.at(-1) ?? mission.startedAt)
 
-const totals = (mission: Mission, at: number): string => {
-  const cost = mission.isTraining ? 'free' : `${money(mission.spentCents)}${mission.capCents === undefined ? '' : ` of ${money(mission.capCents)}`}`
-  return `${duration((mission.endedAt ?? clockOf(mission, at)) - mission.startedAt)} · ${cost}`
-}
+const costOf = (mission: Mission): string =>
+  mission.isTraining ? 'free' : `${money(mission.spentCents)}${mission.capCents === undefined ? '' : ` of ${money(mission.capCents)}`}`
+
+const totals = (mission: Mission, at: number): string =>
+  `${duration((mission.endedAt ?? clockOf(mission, at)) - mission.startedAt)} · ${costOf(mission)}`
 
 /**
  * Hands the keyboard to what the page is about, once for each `reason`. Left
@@ -205,24 +212,26 @@ async function missionPage($: Engine, shown: Shown, id: string) {
   }
   const drafted = await readReplies($)
   await noteShown($, mission.asks)
-  const note = `note:${mission.id}`
+  const note = messageField(mission.id)
   const isWriting = Boolean(typed.get(note))
   const isEnded = isOver(mission)
-  const { word, color } = STATUS[mission.status]
+  const color = COLOR[mission.status]
   // Its last words are the report, which has a place of its own.
   const log = mission.status === 'done' && mission.log.at(-1)?.kind === 'say' ? mission.log.slice(0, -1) : mission.log
   const lines = log.slice(-(isEnded ? 6 : Math.max(8, rows - 16)))
   const cap = mission.capCents
-  const messageKey = `message-${mission.id}-${mission.log.filter(line => line.kind === 'you').length}`
+  const messageKey = fieldKey(note)
+  const isCapped = mission.status === 'capped'
+  const raised = !mission.isTraining && cap !== undefined && (isCapped || mission.spentCents / cap >= 0.6) ? nextCap(mission) : undefined
   const ask = mission.asks[0]
-  if (!isWriting) leadTo($, ask ? (leadKey(ask, drafted[ask.id]) ?? 'back') : !isEnded ? messageKey : mission.haul ? 'read' : 'bring')
+  if (!isWriting) leadTo($, ask ? (leadKey(mission, ask, drafted[ask.id]) ?? 'back') : !isEnded ? messageKey : isCapped && raised ? 'raise' : mission.haul ? 'read' : 'bring')
   return (
     <Box flexDirection="column" gap={1}>
       <Box flexDirection="column">
         <Box justifyContent="space-between">
           <Text weight="bold" size="heading">{mission.codename}</Text>
           <Text color={color}>
-            {isEnded ? '○' : '●'} {word}
+            {isEnded ? '○' : '●'} {STANDING[mission.status]}
           </Text>
         </Box>
         <Text>{mission.title}</Text>
@@ -237,6 +246,13 @@ async function missionPage($: Engine, shown: Shown, id: string) {
         )}
         {mission.goal && <Text dimColor>{goalLine(mission.goal)}</Text>}
         {mission.reason && <Text color={color}>{mission.reason}</Text>}
+        {isCapped && (
+          <Text dimColor>
+            {raised
+              ? 'It is paused, and goes on by itself once the cap is higher.'
+              : `$${HIGHEST_CAP} is the highest cap Spymaster sets. Bring home what it has so far, and send a new mission for the rest.`}
+          </Text>
+        )}
       </Box>
 
       {mission.asks.map(ask => askCard($, shown, mission, ask, drafted[ask.id]))}
@@ -247,27 +263,29 @@ async function missionPage($: Engine, shown: Shown, id: string) {
         {lines.map(line => logLine(ui, line, isEnded))}
       </Box>
 
-      {(isWriting || !needsPerson(mission)) && (
+      {!isCapped && (isWriting || !needsPerson(mission)) && (
         <Input
           key={messageKey}
           label="Message"
+          value={refused.get(note) ?? ''}
           placeholder={isEnded ? 'Send it back with notes' : 'Tell it something'}
           submitLabel="send"
           onInput={words => typed.set(note, words)}
           onSubmit={words => {
             typed.delete(note)
+            enter(note)
             start($, 'Sending', () => message($, id, words))
           }}
         />
       )}
       <Box columnGap={1} flexWrap="wrap">
         {!isEnded && <Button key="halt" label="Stop it" onPress={() => start($, 'Stopping it', () => halt($, id))} />}
-        {!mission.isTraining && cap !== undefined && (mission.status === 'capped' || mission.spentCents / cap >= 0.6) && nextCap(mission) <= HIGHEST_CAP && (
+        {raised && (
           <Button
             key="raise"
-            label={`Raise the cap to $${nextCap(mission)}`}
-            variant={mission.status === 'capped' ? 'primary' : 'secondary'}
-            onPress={() => start($, 'Raising the cap', () => raiseCap($, id, nextCap(mission)))}
+            label={`Raise the cap to $${raised}`}
+            variant={isCapped ? 'primary' : 'secondary'}
+            onPress={() => start($, 'Raising the cap', () => raiseCap($, id, raised))}
           />
         )}
         {isEnded && (
@@ -281,6 +299,9 @@ async function missionPage($: Engine, shown: Shown, id: string) {
             }}
           />
         )}
+        {isEnded && mission.isOurs && !mission.isTraining && !mission.isGone && (
+          <Button key="erase" label="Delete from the cloud" dimColor onPress={() => go($, { at: 'erase', id })} />
+        )}
         <Button key="back" hotkey="b" label="Back" onPress={back} />
       </Box>
       {!mission.isTraining && (
@@ -288,6 +309,27 @@ async function missionPage($: Engine, shown: Shown, id: string) {
           <Link href={`${CONSOLE}${mission.id}`} label="Open in the Console" />
         </Box>
       )}
+    </Box>
+  )
+}
+
+/** Asks once more, since a deleted session does not come back. */
+async function erasePage($: Engine, { ui }: Shown, id: string) {
+  const { Box, Button, Text } = ui
+  const mission = (await readMissions($)).find(one => one.id === id)
+  leadTo($, 'keep', `erase ${id}`)
+  return (
+    <Box flexDirection="column" gap={1}>
+      <Text weight="bold" size="heading">Delete {mission?.codename ?? 'this mission'} from the cloud</Text>
+      <Text>
+        This deletes the session from your account for good: its transcript, its container and its copy of your code.
+        {mission?.haul ? ` What you brought home stays in ${mission.haul.folder}/.` : mission?.files?.length ? ' Bring home what you want to keep first.' : ''}
+      </Text>
+      <Text dimColor>The code you uploaded for it is a separate file, which expires by itself within 7 days of being sent.</Text>
+      <Box columnGap={1} flexWrap="wrap">
+        <Button key="keep" label="Keep it" variant="primary" onPress={() => go($, { at: 'mission', id })} />
+        <Button key="erase" label="Delete it for good" onPress={() => start($, 'Deleting it', () => erase($, id))} />
+      </Box>
     </Box>
   )
 }
@@ -351,18 +393,24 @@ const wide = ({ isTerminal, columns }: Shown, less: number) => (isTerminal ? { w
 const SETTLE_MS = 700
 
 /** The element that answers an ask, once it has something to answer with. */
-function leadKey(ask: MissionAsk, reply: SpymasterReply | undefined): string | undefined {
+function leadKey(mission: Mission, ask: MissionAsk, reply: SpymasterReply | undefined): string | undefined {
+  // Nobody has begun on it, so it starts with a press.
+  const isUntouched = reply === undefined && !isMetAtOnce(mission, ask)
   switch (ask.kind) {
     case 'approve':
-      return `allow-${ask.id}`
+      // A long one is to be read first.
+      return isBrief(ask.detail) ? `allow-${ask.id}` : `refuse-${ask.id}`
     case 'question-for-you':
       return ask.choices.length ? `choice-0-${ask.id}` : fieldKey(`answer-${ask.id}`)
     case 'question-for-session':
-      return reply && (reply.text ? `send-${ask.id}` : fieldKey(`answer-${ask.id}`))
+      return isUntouched ? `draft-${ask.id}` : reply && (reply.text ? `send-${ask.id}` : fieldKey(`answer-${ask.id}`))
     case 'file':
-      return reply && (reply.problem ? `refuse-${ask.id}` : `file-${ask.id}`)
+      return isUntouched ? `look-${ask.id}` : reply && (reply.problem ? `refuse-${ask.id}` : `file-${ask.id}`)
   }
 }
+
+/** Whether all of what a tool was given fits in the row above the prompt. */
+const isBrief = (detail: string): boolean => detail.length <= 160 && !detail.includes('\n')
 
 async function noteShown($: Engine, asks: MissionAsk[]): Promise<void> {
   const at = await $.clock.now()
@@ -372,23 +420,31 @@ async function noteShown($: Engine, asks: MissionAsk[]): Promise<void> {
 async function answer($: Engine, ask: MissionAsk, job: () => Promise<unknown>, words?: string): Promise<void> {
   if ((await $.clock.now()) - (shownAt.get(ask.id) ?? 0) < SETTLE_MS) {
     if (words !== undefined) enter(`answer-${ask.id}`, words)
-    return tell($, 'That question had only just appeared, so nothing was sent. Press again if you meant it.')
+    return tell($, 'That question had only just appeared, so nothing was sent. Press again if you meant it.', false, true)
   }
   start($, 'Sending', job)
 }
 
-function askBody($: Engine, shown: Shown, { id, trust: given }: Mission, ask: MissionAsk, reply: SpymasterReply | undefined) {
+function askBody($: Engine, shown: Shown, mission: Mission, ask: MissionAsk, reply: SpymasterReply | undefined) {
   const { ui, columns } = shown
   const { Box, Button, Code, Input, Progress, Text } = ui
+  const { id, trust: given } = mission
+  const isAtWork = reply === undefined && isMetAtOnce(mission, ask)
+  const isUntouched = reply === undefined && !isAtWork
+  const no = <Button key={`refuse-${ask.id}`} label="Refuse" onPress={() => answer($, ask, () => refuse($, id, ask))} />
   switch (ask.kind) {
     case 'approve':
       return (
         <Box flexDirection="column" gap={1}>
-          <Text>It wants to run {ask.tool} in its container:</Text>
+          <Text>
+            {ask.isOutside
+              ? `It wants to use ${ask.tool}. That tool is not one of the container's own, so what it does can reach further. It was given:`
+              : `It wants to run ${ask.tool} in its container:`}
+          </Text>
           <Code source={ask.detail} />
           <Box gap={1}>
-            <Button key={`allow-${ask.id}`} label="Allow" variant="primary" onPress={() => answer($, ask, () => decide($, id, ask, true))} />
-            <Button key={`refuse-${ask.id}`} label="Refuse" onPress={() => answer($, ask, () => decide($, id, ask, false))} />
+            <Button key={`allow-${ask.id}`} label="Allow" variant="primary" onPress={() => answer($, ask, () => allow($, id, ask))} />
+            {no}
           </Box>
         </Box>
       )
@@ -396,16 +452,17 @@ function askBody($: Engine, shown: Shown, { id, trust: given }: Mission, ask: Mi
       return (
         <Box flexDirection="column" gap={1} {...wide(shown, 4)}>
           <Text>{ask.question}</Text>
-          {reply === undefined && <Progress label="Claude is writing an answer from this conversation" />}
+          {isAtWork && <Progress label="Claude is writing an answer from this conversation" />}
+          {isUntouched && <Text dimColor>Spymaster did not send this agent, so it gets nothing from this conversation unless you say so.</Text>}
           {reply?.problem && <Text dimColor>{reply.problem}</Text>}
-          {reply !== undefined && (
+          {!isAtWork && (
             <Input
               key={fieldKey(`answer-${ask.id}`)}
               autoFocus
               label="Answer"
-              value={refused.get(`answer-${ask.id}`) ?? reply.text}
+              value={refused.get(`answer-${ask.id}`) ?? reply?.text ?? ''}
               placeholder="Write the answer"
-              rows={answerRows(reply.text, columns - 13)}
+              rows={answerRows(reply?.text ?? '', columns - 13)}
               submitLabel="send"
               onInput={words => typed.set(`answer-${ask.id}`, words)}
               onSubmit={words => {
@@ -414,23 +471,31 @@ function askBody($: Engine, shown: Shown, { id, trust: given }: Mission, ask: Mi
               }}
             />
           )}
-          {reply !== undefined && (
-            <Box columnGap={1} flexWrap="wrap">
+          <Box columnGap={1} flexWrap="wrap">
+            {!isAtWork && (
               <Button key={`send-${ask.id}`} label="Send this answer" variant="primary" onPress={() => answer($, ask, () => sendAnswer($, id, ask))} />
-              {!given.answers && reply.text !== '' && (
-                <Button
-                  key={`trust-${ask.id}`}
-                  label="Send, and let Claude answer from here on"
-                  onPress={() =>
-                    answer($, ask, async () => {
-                      await trust($, id, 'answers')
-                      await sendAnswer($, id, ask)
-                    })
-                  }
-                />
-              )}
-            </Box>
-          )}
+            )}
+            {!isAtWork && !reply?.text && (
+              <Button
+                key={`draft-${ask.id}`}
+                label={isUntouched ? 'Have Claude write one' : 'Have Claude try again'}
+                onPress={() => start($, 'Writing an answer', () => draftAnswer($, id, ask))}
+              />
+            )}
+            {!given.answers && reply?.text && (
+              <Button
+                key={`trust-${ask.id}`}
+                label="Send, and let Claude answer from here on"
+                onPress={() =>
+                  answer($, ask, async () => {
+                    await trust($, id, 'answers')
+                    await sendAnswer($, id, ask)
+                  })
+                }
+              />
+            )}
+            {no}
+          </Box>
         </Box>
       )
     case 'question-for-you':
@@ -456,6 +521,7 @@ function askBody($: Engine, shown: Shown, { id, trust: given }: Mission, ask: Mi
               answer($, ask, () => sendAnswer($, id, ask), words)
             }}
           />
+          <Box>{no}</Box>
         </Box>
       )
     case 'file':
@@ -465,31 +531,31 @@ function askBody($: Engine, shown: Shown, { id, trust: given }: Mission, ask: Mi
             <Text weight="bold">{ask.path}</Text>
             {ask.why ? `  ${ask.why}` : ''}
           </Text>
-          {reply === undefined && <Progress label="Looking at the file" />}
+          {isAtWork && <Progress label="Looking at the file" />}
+          {isUntouched && <Text dimColor>Spymaster did not send this agent, so it gets nothing from this computer unless you say so.</Text>}
           {reply?.problem && <Text color="warning">{reply.problem}</Text>}
-          {reply !== undefined && <Code source={reply.text} path={ask.path} />}
-          {reply !== undefined && (
-            <Box columnGap={1} flexWrap="wrap">
+          {reply?.text && <Code source={reply.text} path={ask.path} />}
+          <Box columnGap={1} flexWrap="wrap">
+            {reply && (reply.text || !reply.problem) && (
               <Button key={`file-${ask.id}`} label="Send the file" variant="primary" onPress={() => answer($, ask, () => sendHomeFile($, id, ask))} />
+            )}
+            {!isAtWork && !reply?.text && (
+              <Button key={`look-${ask.id}`} label={isUntouched ? 'Look at it first' : 'Look again'} onPress={() => start($, 'Looking at the file', () => offerFile($, id, ask))} />
+            )}
+            {no}
+            {!given.files && reply?.text && !reply.problem && (
               <Button
-                key={`refuse-${ask.id}`}
-                label="Refuse"
-                onPress={() => answer($, ask, () => sendResult($, id, ask, 'The person who sent you would rather keep that file home. Carry on without it.', true))}
+                key={`trust-${ask.id}`}
+                label="Send, and any other it asks for"
+                onPress={() =>
+                  answer($, ask, async () => {
+                    await trust($, id, 'files')
+                    await sendHomeFile($, id, ask)
+                  })
+                }
               />
-              {!given.files && !reply.problem && (
-                <Button
-                  key={`trust-${ask.id}`}
-                  label="Send, and any other it asks for"
-                  onPress={() =>
-                    answer($, ask, async () => {
-                      await trust($, id, 'files')
-                      await sendHomeFile($, id, ask)
-                    })
-                  }
-                />
-              )}
-            </Box>
-          )}
+            )}
+          </Box>
         </Box>
       )
     case 'foreign':
@@ -546,9 +612,9 @@ function homecoming($: Engine, { ui, columns }: Shown, mission: Mission) {
       {haul && (
         <Box flexDirection="column" gap={1}>
           <Text dimColor>
-            {haul.files.length ? `In ${haul.folder}/: ${haul.files.join(', ')}` : 'It left no files.'}
+            {haul.files.length ? `In ${haul.folder}/: ${haul.files.slice(0, 12).join(', ')}${haul.files.length > 12 ? ` and ${haul.files.length - 12} more` : ''}` : 'It left no files.'}
           </Text>
-          {haul.missed.length > 0 && <Text color="warning">Too big to bring home: {haul.missed.join(', ')}</Text>}
+          {haul.missed.length > 0 && <Text color="warning">Too big to bring home: {haul.missed.slice(0, 6).join(', ')}{haul.missed.length > 6 ? ` and ${haul.missed.length - 6} more` : ''}</Text>}
           <Box columnGap={1} flexWrap="wrap">
             {patch && <Button key="read" hotkey="d" label="Read the patch" onPress={() => start($, 'Opening the patch', () => readThrough($, id))} />}
             {patch && !patch.isApplied && (
@@ -570,6 +636,7 @@ async function patchPage($: Engine, { ui }: Shown, id: string) {
   const parts = await readDiffs($)
   const patch = (await readMissions($)).find(one => one.id === id)?.haul?.patch
   const risky = new Set(patch?.files.filter(file => file.isRisky).map(file => file.path))
+  const left = unshown(parts, patch?.files ?? [])
   const back = () => go($, { at: 'mission', id })
   const buttons = (place: string) => (
     <Box columnGap={1} flexWrap="wrap">
@@ -592,6 +659,13 @@ async function patchPage($: Engine, { ui }: Shown, id: string) {
   return (
     <Box flexDirection="column" gap={1}>
       <Text weight="bold" size="heading">The patch</Text>
+      {left.length > 0 && (
+        <Text color="warning">
+          This page does not show every change that Apply makes. Read {left.length === 1 ? 'this one' : `these ${left.length}`} in {patch?.path} first:{' '}
+          {left.slice(0, 10).map(file => file.path).join(', ')}
+          {left.length > 10 ? ` and ${left.length - 10} more` : ''}.
+        </Text>
+      )}
       {buttons('top')}
       {parts.map(part => (
         <Box key={part.path} flexDirection="column">
@@ -621,7 +695,6 @@ async function dossierPage($: Engine, { ui, columns }: Shown) {
   const { Box, Button, Input, Select, Text } = ui
   const one = await readDossier($)
   const agents = await readRoster($)
-  const doing = await readBusy($)
   if (!one) {
     return (
       <Box flexDirection="column" gap={1}>
@@ -690,24 +763,24 @@ async function dossierPage($: Engine, { ui, columns }: Shown) {
       )}
       <Text dimColor>
         {one.sendsCode
-          ? 'The code goes along as it is now, saved or not. What git ignores and anything that looks like a secret stays home, and the copy is deleted after 7 days.'
-          : 'No code goes along. It works from the brief alone.'}
+          ? `The code in ${folderName(one.root)} goes along as it is now, saved or not. What git ignores and files that look like secrets stay home. The agent keeps its copy until you delete the mission from the cloud.`
+          : one.hasCode
+            ? 'No code goes along. It works from the brief alone.'
+            : 'No code can go along, since this folder is not in a git repository. It works from the brief alone.'}
       </Text>
       <Box columnGap={1} flexWrap="wrap">
-        <Button key="go" label={`Send it, $${typedCap(one)} at most`} variant="primary" onPress={() => (doing === null ? sendDossier($) : undefined)} />
-        <Button
-          key="code"
-          label={one.sendsCode ? 'Leave the code out' : 'Send the code too'}
-          onPress={() => edit(now => ({ ...now, sendsCode: !now.sendsCode }))}
-        />
+        <Button key="go" label={`Send it, $${typedCap(one)} at most`} variant="primary" onPress={() => sendDossier($)} />
+        {one.hasCode && (
+          <Button
+            key="code"
+            label={one.sendsCode ? 'Leave the code out' : 'Send the code too'}
+            onPress={() => edit(now => ({ ...now, sendsCode: !now.sendsCode }))}
+          />
+        )}
         <Button
           key="rewrite"
           label="Write it again"
-          onPress={async () => {
-            await foldDossier($)
-            const task = [one.title, one.brief].filter(Boolean).join('\n\n')
-            start($, 'Writing the brief', () => writeBrief($, task))
-          }}
+          onPress={() => rewriteBrief($)}
         />
         <Button
           key="back"
@@ -724,6 +797,8 @@ async function dossierPage($: Engine, { ui, columns }: Shown) {
   )
 }
 
+const folderName = (root: string | undefined): string => root?.split(/[\\/]/).filter(Boolean).pop() ?? 'this folder'
+
 const typedCap = (one: Dossier): string => (Number.isInteger(one.cap) ? String(one.cap) : one.cap.toFixed(2))
 
 // ------------------------------------------------------------------- recruiting
@@ -736,10 +811,10 @@ async function recruitsPage($: Engine, { ui }: Shown) {
     <Box flexDirection="column" gap={1}>
       <Text weight="bold" size="heading">Recruit a subagent</Text>
       <Text dimColor>Turns a Claude Code subagent into a Managed Agent on your account, or into files for ant apply.</Text>
-      {list.length === 0 && doing === null && <Text>There are none in .claude/agents, here or in your home folder. /agents makes one.</Text>}
+      {list.length === 0 && doing === null && <Text>There are none in .claude/agents, here or in your home folder. Ask Claude to make one.</Text>}
       {list.map(one => (
         <Box key={one.path}>
-          <Button key={`recruit-${one.path}`} plain label={one.name} onPress={() => go($, { at: 'recruit', path: one.path })}>
+          <Button key={`recruit-${one.path}`} plain label={`${one.name}${one.agentId ? ', on your account' : ''}: ${clip(one.description, 100)}`} onPress={() => go($, { at: 'recruit', path: one.path })}>
             <Box flexDirection="column">
               <Box gap={1}>
                 <Text weight="bold">{one.name}</Text>
@@ -793,6 +868,7 @@ async function recruitPage($: Engine, { ui }: Shown, path: string) {
           ))}
         </Box>
       )}
+      <Text dimColor>{LINE_HOME}</Text>
       {one.files && <Text color="success">Wrote {one.files.join(' and ')}. Run ant apply --dry-run -v {one.files.join(' ')} to see what it would do.</Text>}
       <Box columnGap={1} flexWrap="wrap">
         {one.agentId && (
@@ -824,11 +900,12 @@ async function recruitPage($: Engine, { ui }: Shown, path: string) {
 async function watchPage($: Engine, { ui }: Shown) {
   const { Box, Button, Input, Text } = ui
   const list = await readSessions($)
+  const isQuiet = (await readBusy($)) === null && (await readNotice($)) === null
   const follow = (id: string) => start($, 'Finding the session', async () => go($, { at: 'mission', id: (await watch($, id)).id }))
   return (
     <Box flexDirection="column" gap={1}>
       <Text weight="bold" size="heading">Watch a session</Text>
-      <Text dimColor>Any Managed Agents session on your account, whoever started it: read along, answer its approvals, send it messages.</Text>
+      <Text dimColor>Any Managed Agents session on your account, whoever started it: read along, answer what it asks, send it messages. Nothing is answered for you.</Text>
       <Input
         key={fieldKey('session')}
         label="Session"
@@ -845,9 +922,10 @@ async function watchPage($: Engine, { ui }: Shown) {
           await tell($, 'That has no session id in it. One looks like sesn_01AbCdEf.', true)
         }}
       />
+      {list.length === 0 && isQuiet && <Text>There are no sessions on this account yet.</Text>}
       {list.map(session => (
         <Box key={session.id}>
-          <Button key={`watch-${session.id}`} plain label={session.title} onPress={() => follow(session.id)}>
+          <Button key={`watch-${session.id}`} plain label={`${session.title}, ${session.status}, ${session.agentName}`} onPress={() => follow(session.id)}>
             <Box gap={1}>
               <Text color={session.status === 'running' ? 'claude' : 'inactive'}>{session.status === 'running' ? '●' : '○'}</Text>
               <Text wrap="truncate-end">{session.title}</Text>
@@ -879,11 +957,13 @@ export async function bandMission($: Engine): Promise<Mission | undefined> {
 export async function band($: Engine, e: RenderInput<'AbovePrompt'>, mission: Mission) {
   const { Box, Button, Text } = $.ui.resolve(e)
   const ask = mission.asks.find(one => one.kind !== 'foreign')
+  // What is approved here has to be here to read.
+  const isDecidable = ask?.kind === 'approve' && isBrief(ask.detail)
   if (ask) await noteShown($, [ask])
-  const { color } = STATUS[mission.status]
+  const color = COLOR[mission.status]
   const line = ask
     ? {
-        approve: `wants to run ${ask.kind === 'approve' ? `${ask.tool}: ${ask.detail}` : ''}`,
+        approve: isDecidable ? `wants to run ${ask.tool}: ${ask.detail}` : `${say(ask).replace(/^W/, 'w')}`,
         'question-for-session': 'has a question for this session',
         'question-for-you': `asks: ${ask.kind === 'question-for-you' ? ask.question : ''}`,
         file: `asks for ${ask.kind === 'file' ? ask.path : ''}`,
@@ -891,10 +971,10 @@ export async function band($: Engine, e: RenderInput<'AbovePrompt'>, mission: Mi
       }[ask.kind]
     : mission.status === 'done'
       ? `is back: ${mission.goal?.verdict === 'satisfied' ? 'passed its checks' : (mission.reason ?? mission.title)}`
-      : (mission.reason ?? STATUS[mission.status].word)
+      : (mission.reason ?? STANDING[mission.status])
   return (
     <Box flexDirection="column">
-      <Text color={color} wrap="truncate-end">
+      <Text color={color} wrap={isDecidable ? 'wrap' : 'truncate-end'}>
         ◆ <Text weight="bold" color={color}>{mission.codename}</Text> {line.split('\n')[0]}
       </Text>
       <Box columnGap={1} flexWrap="wrap">
@@ -904,8 +984,8 @@ export async function band($: Engine, e: RenderInput<'AbovePrompt'>, mission: Mi
           variant="primary"
           onPress={() => show($, { at: 'mission', id: mission.id })}
         />
-        {ask?.kind === 'approve' && <Button key="band-allow" label="Allow" onPress={() => answer($, ask, () => decide($, mission.id, ask, true))} />}
-        {ask?.kind === 'approve' && <Button key="band-refuse" label="Refuse" onPress={() => answer($, ask, () => decide($, mission.id, ask, false))} />}
+        {isDecidable && <Button key="band-allow" label="Allow" onPress={() => answer($, ask, () => allow($, mission.id, ask))} />}
+        {isDecidable && <Button key="band-refuse" label="Refuse" onPress={() => answer($, ask, () => refuse($, mission.id, ask))} />}
         {ask?.kind === 'question-for-you' &&
           ask.choices.map((choice, index) => (
             <Button key={`band-choice-${index}`} label={choice} onPress={() => answer($, ask, () => sendResult($, mission.id, ask, choice))} />
