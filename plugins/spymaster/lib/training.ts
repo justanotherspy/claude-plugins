@@ -26,7 +26,7 @@ export type Beat = {
   waits?: boolean
 }
 
-export type Pretend = Session & {
+export type Pretend = Omit<Session, 'resources'> & {
   events: AgentEvent[]
   script: Beat[]
   playedAt: number
@@ -35,6 +35,8 @@ export type Pretend = Session & {
   isCapped?: boolean
   spent: number
   outputs: string[]
+  /** Its own copies of the files it was given, under ids of their own. */
+  resources: { type: 'file'; file_id: string; mount_path: string }[]
 }
 
 /** Leaves a file in the session's outputs, in place of one of the same name. */
@@ -190,7 +192,9 @@ export function openTrainingCloud({ now, speed = 1, story = rehearsal }: Trainin
       }
       const scope = sessions.get(query['scope_id'] ?? '')
       if (scope) play(scope)
-      return page((scope?.outputs ?? []).map(file => strip(files.get(file)!)), query)
+      // The real cloud lists what a session was given along with what it wrote, and offers both for download.
+      const listed = scope ? [...scope.resources.map(resource => resource.file_id), ...scope.outputs] : []
+      return page(listed.map(file => strip(files.get(file)!)), query)
     }
     if (kind !== 'sessions') return missing()
 
@@ -204,10 +208,16 @@ export function openTrainingCloud({ now, speed = 1, story = rehearsal }: Trainin
       const wanted = input as NewSession
       if (Object.keys(wanted.metadata).length > MOST_METADATA) return refuse(400, `metadata: at most ${MOST_METADATA} pairs.`)
       const at = now()
+      const given = wanted.resources ?? []
+      if (given.some(resource => !files.has(resource.file_id))) return refuse(400, 'resources: a file was not found.')
       const created: Pretend = {
         id: nextId('sesn'), title: wanted.title, status: 'running', created_at: stamp(at), archived_at: null,
         metadata: wanted.metadata, agent: { id: wanted.agent.id, name: agents.get(wanted.agent.id)?.name ?? 'agent', version: 1 },
         budget: wanted.budget ?? null, events: [], script: [], playedAt: at, spent: 0, outputs: [],
+        resources: given.map(resource => {
+          const { filename, bytes, mime_type } = files.get(resource.file_id)!
+          return { ...resource, file_id: keep(filename, bytes, mime_type).id }
+        }),
       }
       created.script = story((name, content) => {
         created.outputs = created.outputs.filter(id => files.get(id)?.filename !== name)
@@ -231,7 +241,7 @@ export function openTrainingCloud({ now, speed = 1, story = rehearsal }: Trainin
     }
     if (method === 'DELETE') {
       if (session.status === 'running') return refuse(400, 'A session cannot be deleted while it is running.')
-      session.outputs.forEach(file => files.delete(file))
+      for (const file of [...session.outputs, ...session.resources.map(resource => resource.file_id)]) files.delete(file)
       sessions.delete(session.id)
       return reply({ id: session.id, type: 'session_deleted' })
     }

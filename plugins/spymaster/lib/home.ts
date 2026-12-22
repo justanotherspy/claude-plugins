@@ -143,3 +143,4 @@ export function splitParts(size: number): { offset: number; length: number }[] {
 }
 
 export const partName = (index: number): string => `code.tar.gz.${String(index).padStart(3, '0')}`
+export const isPart = (name: string): boolean => /^code\.tar\.gz\.\d{3,}$/.test(name)
