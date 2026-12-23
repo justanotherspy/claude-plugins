@@ -8,13 +8,14 @@ import {
 } from '../lib/ticket.ts'
 import type { Cook, CookStatus, Order, Plate } from '../types'
 import {
-  backToWork, cleanUp, closeOrder, go, isOld, keepIt, later, letThemCook, loadLeftovers, nextCap, OVERCOOKED, PANE, pictureOf, REHIRED, reopen, sendBack, setCap, show, start,
+  backToWork, cleanUp, closeOrder, go, isOld, keepIt, later, letThemCook, loadLeftovers, nextCap, OVERCOOKED, PANE, pictureOf, REHIRED, reopen, rivalOf, sendBack, setCap, show, start,
   stopAll, stopCook, takeBack, takeOrder, takePlate, tearUp, tell, turnUp,
 } from './kitchen.ts'
 import { readAgreed, readBusy, readIsOpen, readLeftovers, readNotice, readNow, readOrder, readPage, readPlates, type Engine } from './state.ts'
 
 type Ui = ReturnType<Engine['ui']['resolve']>
-type Shown = { ui: Ui; columns: number; rows: number; hasCards: boolean; opensFiles: boolean }
+type Drawing = JSX.Element | false
+type Shown = { ui: Ui; columns: number; rows: number; hasCards: boolean; opensFiles: boolean; news: Drawing }
 
 const COLOR: Record<CookStatus, 'claude' | 'warning' | 'success' | 'error' | 'inactive'> = {
   waiting: 'inactive',
@@ -63,11 +64,15 @@ function field($: Engine, name: string, label: string, job: (words: string) => P
 
 let lastLead = ''
 
-/** Hands the keyboard to what the page is about, once for each `reason`. */
+/**
+ * Hands the keyboard to what the page is about, once for each `reason`. It waits
+ * for the page to be there: a terminal remembers the place of what has the
+ * keyboard, and on the page before that place was another button's.
+ */
 function leadTo($: Engine, key: string, reason: string): void {
   if (lastLead === reason) return
   lastLead = reason
-  later($, () => $.ui.focus({ requestId: PANE, key }).catch(() => {}))
+  later($, () => $.ui.focus({ requestId: PANE, key }).catch(() => {}), 80)
 }
 
 // ------------------------------------------------------------------ the panel
@@ -75,8 +80,17 @@ function leadTo($: Engine, key: string, reason: string): void {
 export async function wall($: Engine, e: RenderInput<'Pane'>) {
   const ui = $.ui.resolve(e)
   const { Box, Progress, Text } = ui
+  const doing = await readBusy($)
+  const note = await readNotice($)
   const shown: Shown = {
     ui,
+    // Every page has this right above its buttons, where the eyes are after a press.
+    news: (doing !== null || note !== null) && (
+      <Box flexDirection="column">
+        {doing !== null && <Progress label={doing} color="claude" />}
+        {note !== null && <Text color={note.isBad ? 'error' : 'success'}>{note.text}</Text>}
+      </Box>
+    ),
     columns: Math.max(30, e.props.bodyColumns),
     rows: e.props.scroll?.bodyRows ?? 24,
     // VS Code and the mobile apps draw a button's label and not what is in it.
@@ -85,26 +99,16 @@ export async function wall($: Engine, e: RenderInput<'Pane'>) {
   }
   const page = await readPage($)
   const order = await readOrder($)
-  const doing = await readBusy($)
-  const note = await readNotice($)
   const cook = page.at === 'cook' ? order?.cooks.find(({ id }) => id === page.id) : undefined
-  const drawn = page.at === 'clean' ? await cleanPage($, shown, order)
-    : !order ? emptyPage($, shown)
-    : order.stage === 'ticket' ? ticketPage($, shown, order)
-    : cook ? await cookPage($, shown, order, cook)
-    : await wallPage($, shown, order)
-  return (
-    <Box flexDirection="column" gap={1}>
-      {drawn}
-      {doing !== null && <Progress label={doing} color="claude" />}
-      {note !== null && <Text color={note.isBad ? 'error' : 'success'}>{note.text}</Text>}
-    </Box>
-  )
+  if (page.at === 'clean') return cleanPage($, shown, order)
+  if (!order) return emptyPage($, shown)
+  if (order.stage === 'ticket') return ticketPage($, shown, order)
+  return cook ? cookPage($, shown, order, cook) : wallPage($, shown, order)
 }
 
 // ------------------------------------------------------------- nothing cooking
 
-function emptyPage($: Engine, { ui }: Shown) {
+function emptyPage($: Engine, { ui, news }: Shown) {
   const { Box, Button, Text } = ui
   leadTo($, fieldKey('order'), 'empty')
   return (
@@ -115,6 +119,7 @@ function emptyPage($: Engine, { ui }: Shown) {
         Nobody starts before you say so.
       </Text>
       {orderField($, ui)}
+      {news}
       <Box columnGap={1} flexWrap="wrap">
         <Button key="clean" label="Clean up old orders" onPress={() => openClean($)} />
         <Button key="close" label="Close" role="dismiss" onPress={() => $.ui.close({ id: PANE })} />
@@ -162,7 +167,7 @@ function commandList({ ui }: Shown, order: Order) {
 }
 
 function ticketPage($: Engine, shown: Shown, order: Order) {
-  const { ui } = shown
+  const { ui, news } = shown
   const { Box, Button, Input, Text } = ui
   leadTo($, 'go', `ticket ${order.id}`)
   const about = [['Look', order.look], ['First bite', order.firstBite], ['Leaves out', order.leaveOut]].filter(([, words]) => words !== undefined)
@@ -192,7 +197,7 @@ function ticketPage($: Engine, shown: Shown, order: Order) {
             <Text>
               <Text weight="bold">{cook.name}</Text> {cook.dish}
             </Text>
-            {cook.counts && <Text>  exactly {cook.counts}</Text>}
+            {cook.counts && <Text>  <Text dimColor>counts:</Text> {cook.counts}</Text>}
             {cook.files.length > 0 && <Text dimColor>  may touch {cook.files.join(', ')}</Text>}
           </Box>
         ))}
@@ -226,6 +231,7 @@ function ticketPage($: Engine, shown: Shown, order: Order) {
           leadAgain($, 'go')
         }}
       />
+      {news}
       <Box columnGap={1} flexWrap="wrap">
         <Button key="go" hotkey="g" label="Let them cook" variant="primary" autoFocus onPress={light} />
         <Button key="tear" label="Tear it up" onPress={() => tearUp($)} />
@@ -245,7 +251,7 @@ function ticketPage($: Engine, shown: Shown, order: Order) {
 }
 
 function leadAgain($: Engine, key: string): void {
-  later($, () => $.ui.focus({ requestId: PANE, key }).catch(() => {}))
+  later($, () => $.ui.focus({ requestId: PANE, key }).catch(() => {}), 80)
 }
 
 // -------------------------------------------------------------------- the wall
@@ -293,7 +299,7 @@ function heat({ ui }: Shown, order: Order) {
 }
 
 async function wallPage($: Engine, shown: Shown, order: Order) {
-  const { ui, columns } = shown
+  const { ui, columns, news } = shown
   const { Box, Button, Text } = ui
   const at = await readNow($)
   const plates = await readPlates($)
@@ -329,6 +335,7 @@ async function wallPage($: Engine, shown: Shown, order: Order) {
         {order.cooks.map(cook => tile($, shown, order, cook, { width, at, plate: plates[cook.id], png: pictures.get(cook.id) }))}
       </Box>
       {isClosed && <Text>The kitchen is closed. {kept.length ? `You kept ${names(kept)}.` : 'You kept nothing.'} The copies stay until you clean up.</Text>}
+      {news}
       <Box columnGap={1} flexWrap="wrap">
         {!isClosed && nextCap(order) > order.cap && spent(order) / order.cap >= 0.6 && (
           <Button key="heat" hotkey="h" label={`Turn the heat up to ${money(nextCap(order))}`} variant={isShort ? 'primary' : 'secondary'} onPress={() => start($, 'Turning the heat up', () => turnUp($))} />
@@ -367,9 +374,10 @@ function tile($: Engine, { ui, hasCards }: Shown, order: Order, cook: Cook, { wi
   const label = `${cook.name}, ${STANDING[cook.status]}: ${cook.dish}. ${figures}${stamp ? `. ${stamp}` : ''}`
   const size = plate?.picture && fit(plate.picture, { columns: width - 2, rows: 12 })
   const picture = png !== undefined && size && <Image key={`plate-${cook.id}`} source={{ png }} {...size} alt={`${cook.name}'s plate. This place shows no pictures.`} />
-  const words = !picture && (plate?.text ? clip(plate.text.split('\n').slice(plate.isBad ? -3 : 0).slice(0, 3).join('\n'), 240) : isOut(cook) ? (cook.doing ?? 'Nothing on the plate yet') : 'Nothing on the plate')
+  const words = !picture && (plate?.text ? clip(plate.text.split('\n').slice(plate.isBad ? -3 : 0).slice(0, 3).join('\n'), 240) : isOut(cook) ? !cook.doing && 'Nothing on the plate yet' : 'Nothing on the plate')
   const open = () => go($, { at: 'cook', id: cook.id })
   const rest = [
+    isOut(cook) && cook.doing && <Text dimColor wrap="truncate-end">{cook.doing}</Text>,
     picture,
     cook.asks !== undefined && <Text color="warning">Waits for your yes: {clip(cook.asks, 80)}</Text>,
     words && <Text dimColor={!plate?.isBad} color={plate?.isBad ? 'error' : undefined}>{words}</Text>,
@@ -405,17 +413,17 @@ function tile($: Engine, { ui, hasCards }: Shown, order: Order, cook: Cook, { wi
 // -------------------------------------------------------------------- one cook
 
 async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
-  const { ui, columns, rows, opensFiles } = shown
+  const { ui, columns, rows, opensFiles, news } = shown
   const { Box, Button, Image, Input, Link, Text } = ui
   const at = { orderId: order.id, id: cook.id }
   const clock = await readNow($)
   const plates = await readPlates($)
   const plate = plates[cook.id]
   const png = plate && (await picturesFor($, { [cook.id]: plate }, cook.id)).get(cook.id)
-  const size = plate?.picture && fit(plate.picture, { columns: Math.min(columns, 90), rows: Math.max(10, rows - 12) })
+  const size = plate?.picture && fit(plate.picture, { columns: Math.min(columns, 90), rows: Math.max(8, Math.round(rows * 0.4)) })
   const stamp = stampOf(order, cook, plate)
   const isAsking = await needsYes($, order)
-  const other = order.kind === 'takes' ? order.cooks.find(one => isIn(one) && one.id !== cook.id) : undefined
+  const other = rivalOf(order, cook)
   const isIdle = !isOut(cook) && cook.status !== 'waiting'
   const isClosed = order.stage === 'done'
   const canLand = isIdle && cook.path !== undefined && cook.status !== 'kept' && cook.status !== 'fired'
@@ -483,6 +491,7 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
       )}
       {isAsking && <Text color="warning">The commands of this order do not run yet. Read them on the wall and carry on there first.</Text>}
       {canLand && other && <Text>{other.name}'s version is in your project now.</Text>}
+      {news}
 
       <Box columnGap={1} flexWrap="wrap">
         {canLand && !other && <Button key="keep" hotkey="k" label="It cooked, keep it" variant="primary" onPress={act('Trying it, then putting it in your project', () => keepIt($, at))} />}
@@ -510,7 +519,7 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
 
 // ---------------------------------------------------------------- cleaning up
 
-async function cleanPage($: Engine, { ui }: Shown, order: Order | null) {
+async function cleanPage($: Engine, { ui, news }: Shown, order: Order | null) {
   const { Box, Button, Text } = ui
   const left = await readLeftovers($)
   const loose = order ? order.cooks.filter(cook => cook.path !== undefined && cook.changed.length > 0 && cook.status !== 'kept') : []
@@ -532,6 +541,7 @@ async function cleanPage($: Engine, { ui }: Shown, order: Order | null) {
           </Box>
         </Box>
       ))}
+      {news}
       <Box>
         <Button key="back" hotkey="b" label="Back" variant="primary" onPress={() => go($, { at: 'wall' })} />
       </Box>

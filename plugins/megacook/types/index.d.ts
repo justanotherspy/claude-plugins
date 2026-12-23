@@ -50,7 +50,7 @@ export type Cook = Dish & {
   bills: Record<string, number>
   /** Its copy of the project. */
   path?: string
-  /** What it is doing, in the engine's words. */
+  /** What it did last, in a few words. */
   doing?: string
   /** What it wants to run and has not been allowed to yet. */
   asks?: string

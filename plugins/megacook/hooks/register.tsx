@@ -10,7 +10,7 @@ import type { Register } from 'claude-code'
 
 import { COOK_PROMPT, describe, readCap, TICKET_SCHEMA, ticketText } from '../lib/ticket.ts'
 import {
-  askIsOver, brake, cleanUp, COOK, explain, guard, hangTicket, isAgreed, isPanelOpen, later, leave, letThemCook, loadLeftovers, noteAsk, PANE, readTending, refreshSave, settings, settleIn, show, start, stopAll,
+  askIsOver, brake, cleanUp, COOK, explain, guard, hangTicket, isAgreed, isPanelOpen, later, leave, letThemCook, loadLeftovers, noteAsk, noteDoing, PANE, readTending, refreshSave, settings, settleIn, show, start, stopAll,
   takeOrder, takePlate, turnOver,
 } from './kitchen.ts'
 import { editIsOpen, readBusy, readLeftovers, readNotice, readOrder, type Engine } from './state.ts'
@@ -204,6 +204,7 @@ export const register: Register = (on, options) => {
     if (!e.agentId) return next(e)
     const why = await guard($, e as { agentId: string; tool: string; [key: string]: unknown })
     if (why) return { deny: why }
+    await noteDoing($, e as { agentId: string; tool: string; [key: string]: unknown })
     try {
       return await next(e)
     } finally {

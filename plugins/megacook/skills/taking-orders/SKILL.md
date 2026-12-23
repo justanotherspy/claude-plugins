@@ -37,7 +37,7 @@ They run on the person's computer once the person says go, so keep each one line
 - **show** puts the work on the wall. It either writes a PNG to `"$PLATE"`, about 800x600, or prints text. It has two minutes. `$PORT` is a port of the cook's own. Whatever it starts it has to stop, and a server in the background needs its output sent to /dev/null, or the command never ends.
 - **taste** fails when the work is broken: `npm test`, a build, a type check. It runs before anything lands. It has ten minutes.
 
-A show command that works is worth more than anything else on the ticket. Some that do:
+A show command that works is worth more than anything else on the ticket. If the project has a script that takes a picture or runs a demo, use that one. Some others that work:
 
 ```sh
 # a web page, no server (in a container or as root, Chrome also needs --no-sandbox)

@@ -45,6 +45,7 @@ const pictures = new Map<string, string>()
 const braked = new Set<string>()
 const missed = new Map<string, number>()
 const doing: string[] = []
+const labels = new Map<string, string>()
 let isPolling = false
 
 const inLine = () => {
@@ -146,10 +147,14 @@ async function cookOf($: Engine, agentId: string): Promise<(Seat & { at: At }) |
 /** The folder a cook works in: the same one in its copy that the session has in the project. */
 const folderOf = ({ order, cook }: Seat): string => [cook.path, order.repo?.prefix].filter(Boolean).join('/')
 
-/** Whether the project has moved on since a cook's copy was cut. A take that is kept does not make the others old. */
+/** The other take that is in the project now. This one stays apart from it: they are two answers to one question. */
+export function rivalOf(order: Order, { id }: Cook): Cook | undefined {
+  return order.kind === 'takes' ? order.cooks.find(one => one.id !== id && isIn(one)) : undefined
+}
+
+/** Whether the project has moved on since a cook's copy was cut. */
 export function isOld(order: Order, cook: Cook): boolean {
-  if (!order.save || !cook.base || cook.status === 'kept') return false
-  if (order.kind === 'takes' && order.cooks.some(isIn)) return false
+  if (!order.save || !cook.base || cook.status === 'kept' || rivalOf(order, cook)) return false
   return cook.base.tree !== order.save.tree
 }
 
@@ -219,6 +224,11 @@ export async function letThemCook($: Engine): Promise<void> {
   if (order.stage === 'cooking') {
     // An order that came back with a resumed conversation. Its cooks wait to be sent back one by one.
     await editAgreed($, () => order.id)
+    const plates = await readPlates($)
+    for (const { id, work, status } of order.cooks) {
+      // Whoever worked on before this could not have its picture taken.
+      if (work && status === 'plated' && plates[id]?.tree !== work.tree) later($, () => takePlate($, { orderId: order.id, id }))
+    }
     return
   }
   const run = runner($)
@@ -342,9 +352,14 @@ async function writeMess($: Engine, at: At, path: string, mess: Mess): Promise<v
   await $.fs.write(messFile(path), JSON.stringify(mess))
 }
 
+/** Nothing on a ticket runs before the person has read it in this session. */
+async function mustBeAgreed($: Engine, { orderId }: At): Promise<void> {
+  if ((await readAgreed($)) !== orderId) throw new Error('This order came back with the conversation. Read its commands on the wall and carry on there first.')
+}
+
 /** Runs one of the ticket's commands in a cook's copy, and notes the files it leaves as nobody's work. */
 async function runInCopy($: Engine, at: At, command: string, { timeoutMs, env = {} }: { timeoutMs: number; env?: Record<string, string> }): Promise<Ran> {
-  if ((await readAgreed($)) !== at.orderId) throw new Error('This order came back with the conversation. Read its commands on the wall and carry on there first.')
+  await mustBeAgreed($, at)
   const run = runner($)
   const { order, cook } = await need($, at)
   await $.fs.write(`${cook.path}/.megacook/.gitignore`, '*\n')
@@ -394,6 +409,7 @@ export async function takePlate($: Engine, at: At): Promise<{ plate: Plate; png?
     const file = `${cook.path}/.megacook/plate.png`
     let ran: Ran | undefined
     if (order.show) {
+      await mustBeAgreed($, at)
       if (await $.fs.exists(file)) await $.fs.remove(file)
       ran = await runInCopy($, at, order.show, { timeoutMs: SHOW_MS, env: { PLATE: file } })
     }
@@ -471,8 +487,8 @@ async function cookUp($: Engine, at: At): Promise<void> {
     let note: string | undefined
     const first = await seat($, at)
     if (!first || first.cook.status !== 'prepping') return
-    if (first.cook.path) note = await bringUp($, at)
-    else await cutCopy($, at)
+    if (!first.cook.path) await cutCopy($, at)
+    else if (!rivalOf(first.order, first.cook)) note = await bringUp($, at)
     await prepare($, at)
     if (!(await isStill())) return
 
@@ -574,6 +590,19 @@ export const REHIRED = 'You were fired, and the person took it back. Look at wha
 export const OVERCOOKED = 'This is overcooked. Cut it down to the simplest version that gives the same result: take out what the ticket did not ask for, merge what is there twice, and keep what works working. Then put it on the plate again.'
 
 // -------------------------------------------------------------- what they raise
+
+const oneLine = (words: string): string => clip(plain(words).replace(/\s+/g, ' ').trim(), 120)
+
+/** What a cook is about to do, for the wall. */
+export async function noteDoing($: Engine, e: { agentId: string; tool: string; [key: string]: unknown }): Promise<void> {
+  const found = await cookOf($, e.agentId)
+  if (!found) return
+  const { command, file_path: file, notebook_path: notebook, url } = e
+  const own = String(file ?? notebook ?? '').replace(`${found.cook.path}/`, '')
+  const words = EDITS[e.tool] ? `Writing ${own}` : e.tool === 'Read' ? `Reading ${own}` : command !== undefined ? `Running ${String(command)}` : url !== undefined ? `Reading ${String(url)}` : /plate$/.test(e.tool) ? 'Putting it on the plate' : `Using ${e.tool}`
+  const doing = oneLine(words)
+  if (doing !== found.cook.doing) await editCook($, found.at, cook => ({ ...cook, doing }))
+}
 
 /** A cook wants something that nobody has allowed yet. With several at work, the wall has to say whose question it is. */
 export async function noteAsk($: Engine, agentId: string, tool: string, input: unknown): Promise<void> {
@@ -708,7 +737,7 @@ export async function isAgreed($: Engine, agentId: string, command: unknown): Pr
 
 // ------------------------------------------------------------------- the clock
 
-/** Reads what each cook does and costs. */
+/** Reads what each cook costs, and what it is at. */
 async function readBills($: Engine): Promise<void> {
   const agents = new Map((await $.agent.list()).map(agent => [agent.id, agent]))
   await editOrder($, order => {
@@ -718,10 +747,12 @@ async function readBills($: Engine): Promise<void> {
       const agent = cook.agentId ? agents.get(cook.agentId) : undefined
       if (!agent) return cook
       const usd = Math.max(agent.cost?.usd ?? 0, cook.bills[agent.id] ?? 0)
-      const label = cook.status === 'cooking' ? clip(plain(agent.label).replace(/\s+/g, ' ').trim(), 120) : cook.doing
-      if (usd === cook.bills[agent.id] && label === cook.doing) return cook
+      // The engine sums up what an agent does every half a minute or so. A new sum is worth more than the last step.
+      const isSummed = cook.status === 'cooking' && agent.label !== agent.description && agent.label !== labels.get(agent.id)
+      if (isSummed) labels.set(agent.id, agent.label)
+      if (usd === cook.bills[agent.id] && !isSummed) return cook
       isNews = true
-      return { ...cook, bills: { ...cook.bills, [agent.id]: usd }, ...(label ? { doing: label } : {}) }
+      return { ...cook, bills: { ...cook.bills, [agent.id]: usd }, ...(isSummed ? { doing: oneLine(agent.label) } : {}) }
     })
     return isNews ? { ...order, cooks } : order
   })
@@ -776,7 +807,7 @@ async function keep($: Engine, at: At, { isForced = false }: { isForced?: boolea
   const { order, cook: before } = await need($, at)
   if (isOut(before)) throw new Error(`${before.name} is still at it. Stop it first, or wait until it has plated.`)
   if (before.status === 'fired') throw new Error(`${before.name} is fired. Rehire it first.`)
-  const other = order.kind === 'takes' ? order.cooks.find(cook => isIn(cook) && cook.id !== at.id) : undefined
+  const other = rivalOf(order, before)
   if (other) throw new Error(`${other.name}'s version is in your project. Take that one back first, then keep this one.`)
 
   const note = await bringUp($, at)
