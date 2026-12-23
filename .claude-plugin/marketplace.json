@@ -173,6 +173,24 @@
         "claude-api"
       ],
       "strict": true
+    },
+    {
+      "name": "megacook",
+      "source": "./plugins/megacook",
+      "description": "Cook something big with several Claude agents at once. Say what you want, read the ticket, and watch a wall with the newest picture of what every agent has made. Each works in its own copy of your project under a spending cap, and only what you keep lands. Start with /megacook.",
+      "homepage": "https://github.com/justanotherspy/claude-plugins/tree/main/plugins/megacook",
+      "repository": "https://github.com/justanotherspy/claude-plugins",
+      "license": "MIT",
+      "category": "development",
+      "keywords": [
+        "mod",
+        "agents",
+        "parallel",
+        "worktrees",
+        "swarm",
+        "vibe-coding"
+      ],
+      "strict": true
     }
   ]
 }
