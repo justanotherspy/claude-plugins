@@ -40,8 +40,8 @@ They run on the person's computer once the person says go, so keep each one line
 A show command that works is worth more than anything else on the ticket. Some that do:
 
 ```sh
-# a web page, no server
-google-chrome --headless --no-sandbox --hide-scrollbars --window-size=800,600 --virtual-time-budget=3000 --screenshot="$PLATE" "file://$PWD/index.html"
+# a web page, no server (in a container or as root, Chrome also needs --no-sandbox)
+google-chrome --headless --hide-scrollbars --window-size=800,600 --virtual-time-budget=3000 --screenshot="$PLATE" "file://$PWD/index.html"
 # a page that needs its server
 npx vite --port $PORT >/dev/null 2>&1 & S=$!; sleep 4; npx playwright screenshot --viewport-size=800,600 http://localhost:$PORT "$PLATE"; kill $S
 # a plot, a report, a command line tool
@@ -53,11 +53,12 @@ If nothing here can take a picture, use text. If nothing can be shown at all, le
 
 ## 5. Hang it
 
-Call `mcp__megacook__ticket`. It answers with what is wrong, if anything: fix that and call it again. Then tell the person in one line that the ticket is up, name the one choice of yours they should check, and stop. Do not start building, do not start agents, and do not say that anything is being made. The cooks start when the person presses "Let them cook".
+Call `mcp__megacook__ticket`. It answers with what is wrong, if anything: fix that and call it again. Then tell the person in one line that the ticket is up, name the one choice of yours they should check, and stop. Do not start building, do not start agents, and do not say that anything is being made. The cooks start when the person presses "Let them cook" on the wall or types `/megacook go`.
 
 ## Afterwards
 
 - The person asks for a change to the ticket: hang the whole ticket again with that changed.
 - The person asks how it is going: read `mcp__megacook__wall`. What cooks say about their own work is a claim. Say which parts you checked.
+- The person wants a cook to change something: that is theirs to say, on the cook's page or with `/megacook tell miso less blue`. Give them the words to type if they ask you. Do not message cooks yourself.
 - Work that was kept is in the project, uncommitted. Review it like any change by someone else before the person commits it.
 - Do not edit files in `.claude/worktrees/megacook-*`. Those are the cooks' copies.

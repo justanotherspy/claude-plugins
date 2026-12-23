@@ -330,10 +330,91 @@ describe('the boss', () => {
     await ui.input({ key: 'work-basil', text: 'less blue' })
     await it.pass(3)
     expect(it.sent.at(-1)!.text).toBe('less blue')
+    // One that is at work hears it there and then.
+    await ui.input({ key: 'work-basil-1', text: 'and a bigger title' })
+    await it.pass(1)
+    expect(it.sent.at(-1)!.text).toBe('and a bigger title')
+    expect(await shown(ui)).toContain('Basil hears that at its next step.')
     await ui.press({ key: 'back' })
     await ui.press({ key: 'stop' })
     await it.pass(2)
     expect(await shown(ui)).toContain('3 stopped')
+  })
+
+  test('can do it all by typing', async ($, on) => {
+    const it = world(on)
+    kitchen(it)
+    it.isPlaced = false
+    await begin($)
+    await hang($)
+    // While the ticket is up nobody is at work, so this is an order like any other.
+    await type($, 'keep basil simple')
+    await it.pass(2)
+    expect(it.prompts.length).toBe(1)
+    await type($, 'go')
+    await it.pass(3)
+    const say = async (words: string): Promise<string> => {
+      const { text } = (await type($, words)) as { text?: string }
+      await it.pass(3)
+      return text ?? ''
+    }
+    expect(await say('tell miso add a horn')).toContain('Telling Miso.')
+    expect(it.sent.at(-1)).toEqual({ agentId: agentOf(it, 'Miso'), text: 'add a horn' })
+    expect(await say('tell miso')).toContain('Say what')
+    await say('keep basil')
+    expect(await say('status')).toContain('Basil is still at it.')
+    await cook($, it, 'Basil', { 'index.html': 'calm\n' })
+    await say('Fire pepper')
+    expect(it.stopped).toEqual([agentOf(it, 'Pepper')])
+    expect(await say('keep basil')).toContain('/megacook status')
+    expect(it.files.get(`${ROOT}/index.html`)).toBe('calm\n')
+    expect(await say('status')).toContain('It cooked. 1 file of Basil\'s is in your project')
+    await say('fire basil')
+    expect(await say('status')).toContain('Take it back first.')
+    await say('undo basil')
+    expect(it.files.get(`${ROOT}/index.html`)).toBe('hello\n')
+    await say('rehire pepper')
+    expect(it.sent.at(-1)!.text).toContain('the person took it back')
+    // Words that name no cook are an order, and one is open.
+    expect(await say('keep the shop simple')).toContain('An order is still open')
+    expect(it.prompts.length).toBe(1)
+  })
+
+  test('a kept version that is worked on and kept again comes out whole', async ($, on) => {
+    const it = world(on)
+    kitchen(it)
+    const ui = await cooking($, it)
+    await cook($, it, 'Basil', { 'index.html': 'calm\n' })
+    await cook($, it, 'Miso', { 'index.html': 'loud\n' })
+    await ui.press({ key: 'open-basil' })
+    await ui.press({ key: 'keep' })
+    await it.pass(3)
+    await ui.input({ key: 'work-basil', text: 'a footer' })
+    await it.pass(3)
+    await cook($, it, 'Basil', { 'footer.html': 'bye\n' })
+    // The first part is still in the project, so no other version goes over it.
+    await ui.press({ key: 'back' })
+    await ui.press({ key: 'open-miso' })
+    expect(await shown(ui)).toContain("Basil's version is in your project now.")
+    await ui.press({ key: 'back' })
+    await ui.press({ key: 'open-basil' })
+    await ui.press({ key: 'keep' })
+    await it.pass(3)
+    expect(it.look(ROOT)).toEqual({ 'footer.html': 'bye\n', 'index.html': 'calm\n', 'src/car.js': 'drive()\n' })
+
+    await ui.press({ key: 'back' })
+    await ui.press({ key: 'open-miso' })
+    await ui.press({ key: 'swap' })
+    await it.pass(3)
+    expect(it.look(ROOT)).toEqual({ 'index.html': 'hello\n', 'src/car.js': 'drive()\n' })
+    // Basil's copy still has both parts, also after the project has moved on.
+    it.files.set(`${ROOT}/notes.txt`, 'mine\n')
+    await ui.press({ key: 'back' })
+    await ui.press({ key: 'open-basil' })
+    expect(await shown(ui)).toContain('plated')
+    await ui.press({ key: 'keep' })
+    await it.pass(3)
+    expect(it.look(ROOT)).toEqual({ 'footer.html': 'bye\n', 'index.html': 'calm\n', 'notes.txt': 'mine\n', 'src/car.js': 'drive()\n' })
   })
 
   test('a cook that hears nothing any more is replaced by one that takes over its copy', async ($, on) => {
@@ -443,6 +524,20 @@ describe('what a cook may do', () => {
     expect(await check(PLATE, {})).toBe('allow')
   })
 
+  test('the wall says whose question it is when one waits for a yes', async ($, on) => {
+    const it = world(on)
+    kitchen(it)
+    on('tool.check', (_, e) => ({ decision: e.tool === 'Bash' ? 'ask' : 'allow' }) as never)
+    on('tool.call', { tool: 'Bash' }, () => ({ result: {} }) as never)
+    const ui = await cooking($, it)
+    const agentId = agentOf(it, 'Miso')
+    await $.tool.check({ tool: 'Bash', input: { command: 'npm install\n  left-pad' }, agentId } as never)
+    expect(await shown(ui)).toContain('Waits for your yes: npm install left-pad')
+    expect(((await type($, 'status')) as { text: string }).text).toContain('Miso: cooking, loud. Waits for a yes to: npm install left-pad')
+    await $.tool.call({ tool: 'Bash', command: 'npm install left-pad', agentId } as never)
+    expect(await shown(ui)).not.toContain('Waits for')
+  })
+
   test('a denied command stays denied', async ($, on) => {
     const it = world(on)
     kitchen(it)
@@ -492,6 +587,17 @@ describe('trouble', () => {
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await shown(ui)).toContain('What are we cooking?')
     expect(it.git.worktrees.size).toBe(0)
+  })
+
+  test('a command that does nothing is no command', async ($, on) => {
+    const it = world(on)
+    await begin($)
+    await hang($, { ...TAKES, prep: 'true' })
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const ticket = await shown(ui)
+    expect(ticket).toContain('$ shoot')
+    expect(ticket).not.toContain('To get a copy ready')
+    expect(it.ran).toEqual([])
   })
 
   test('a second ticket does not push out an order that is open', async ($, on) => {
@@ -549,6 +655,15 @@ describe('trouble', () => {
 })
 
 describe('the band and the words', () => {
+  // Whether the engine takes it from the command or only a moment later depends on where the test runs.
+  test('an order typed after the command reaches Claude once', async ($, on) => {
+    const it = world(on)
+    await begin($)
+    await type($, 'a landing page for the bakery')
+    await it.pass(2)
+    expect(it.prompts.map(({ text }) => text.split('\n')[0])).toEqual(['Cook this with Megacook: a landing page for the bakery'])
+  })
+
   test('one line above the prompt while the wall is shut', async ($, on) => {
     const it = world(on)
     kitchen(it)

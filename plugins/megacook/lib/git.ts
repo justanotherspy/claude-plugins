@@ -123,7 +123,8 @@ export async function placeOf(run: Run, dir: string, orderId: string): Promise<P
 async function photograph(run: Run, { dir, index }: Place): Promise<void> {
   const real = (await git(run, dir, ['rev-parse', '--path-format=absolute', '--git-path', 'index'])).trim()
   // Starting from the folder's own index keeps what git tracks although it is ignored, and is quick.
-  const { exitCode, stderr } = await run(['sh', '-c', 'if [ -f "$1" ]; then cp "$1" "$2"; else rm -f "$2"; fi', 'sh', real, index])
+  // Its time goes with it: that is how git sees that a file may have changed in the very second it was read.
+  const { exitCode, stderr } = await run(['sh', '-c', 'if [ -f "$1" ]; then cp -p "$1" "$2"; else rm -f "$2"; fi', 'sh', real, index])
   if (exitCode !== 0) throw new GitError(`Could not start a save point: ${lastLines(stderr, 2)}`)
   await git(run, dir, ['add', '-A', '--', ':/', ...LEAVE_OUT], { env: { GIT_INDEX_FILE: index }, timeoutMs: 300_000 })
 }
@@ -289,6 +290,26 @@ export async function land(run: Run, { root, common }: Repo, { from, to, isBack 
   } finally {
     await run(['rm', '-f', '--', file])
   }
+}
+
+/**
+ * The save point a cook builds on, without a change of its own that was taken
+ * back. Else the next catching up would take that change out of its copy too.
+ * It goes on the end of the save points, where the merges look for it.
+ */
+export async function without(run: Run, place: Place, { base, from, to, after, ref }: { base: Snap; from: string; to: string; after: Snap; ref: string }): Promise<Snap | undefined> {
+  const { dir, index } = place
+  const env = { GIT_INDEX_FILE: index }
+  const file = `${index}.patch`
+  await git(run, dir, ['read-tree', base.commit], { env })
+  try {
+    if (!(await patch(run, dir, from, to, file))) return undefined
+    if ((await tryGit(run, dir, ['apply', '--cached', '-R', file], { env })).exitCode !== 0) return undefined
+  } finally {
+    await run(['rm', '-f', '--', file])
+  }
+  const tree = (await git(run, dir, ['write-tree'], { env })).trim()
+  return keep(run, dir, { tree, ref, message: 'megacook: taken back', parent: after })
 }
 
 // ----------------------------------------------------------------- cleaning up

@@ -52,6 +52,8 @@ export type Cook = Dish & {
   path?: string
   /** What it is doing, in the engine's words. */
   doing?: string
+  /** What it wants to run and has not been allowed to yet. */
+  asks?: string
   startedAt?: number
   endedAt?: number
   /** The prep command has run on the version of the project its copy stands on. */
@@ -75,8 +77,8 @@ export type Cook = Dish & {
   note?: string
   /** What the taste test printed when it failed on this work. */
   tasted?: { tree: string; text: string }
-  /** The change that landed, so it can be taken back. */
-  landed?: { from: string; to: string }
+  /** What of it is in the project, the newest last, so it can be taken back. */
+  landed?: { from: string; to: string }[]
 }
 
 export type Order = {

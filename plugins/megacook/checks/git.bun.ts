@@ -1,6 +1,6 @@
 /**
  * The git half on real repositories, since this is where work could get lost.
- * Run it with `bun test ./tests/git.bun.ts`; `claude plugin test` has no git.
+ * Run it with `bun test ./checks/git.bun.ts`; `claude plugin test` has no git.
  */
 
 import { afterAll, beforeEach, expect, test } from 'bun:test'
@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import {
-  addMess, catchUp, changes, findRepo, gitTrouble, land, leftovers, makeCopy, makeRepo, messAfter, placeOf, readVersion, saveTrouble, snap, sweep, treeOf, unsettled,
+  addMess, catchUp, changes, findRepo, gitTrouble, land, leftovers, makeCopy, makeRepo, messAfter, placeOf, readVersion, saveTrouble, snap, sweep, treeOf, unsettled, without,
   type Place, type Run,
 } from '../lib/git.ts'
 import type { Mess, Repo, Snap } from '../types'
@@ -89,6 +89,15 @@ test('a save point holds the folder as it is and touches nothing of the personâ€
   expect(git('log', '-1', '--format=%an %ae', save.commit).trim()).toBe('megacook megacook@localhost')
   // The same files make the same save point.
   expect(await saveHome(save)).toEqual(save)
+})
+
+test('sees a change of the same length, made in the second in which git last looked', async () => {
+  put(at('page.txt'), page({ 5: 'one' }))
+  git('add', 'page.txt')
+  put(at('page.txt'), page({ 5: 'two' }))
+  await Bun.sleep(1100)
+  const save = await saveHome()
+  expect(git('show', `${save.commit}:page.txt`)).toBe(page({ 5: 'two' }))
 })
 
 test('keeps what git tracks although it is ignored', async () => {
@@ -223,6 +232,35 @@ test('two stations land one after the other', async () => {
   expect((await miso.shot()).tree).toBe(merged.tree)
   await land(run, repo, { from: newer.commit, to: merged.commit })
   expect(get(at('page.txt'))).toBe(page({ 2: 'by basil', 28: 'by miso' }))
+})
+
+test('a change that was taken back stays in the copy that made it', async () => {
+  const save = await saveHome()
+  const cook = await copyOf('basil', save)
+  put(join(cook.dir, 'page.txt'), page({ 5: 'by basil' }))
+  const first = await cook.shot()
+  await land(run, repo, { from: save.commit, to: first.commit })
+  // The project moves on, the copy catches up, and the cook goes on.
+  put(at('page.txt'), page({ 5: 'by basil', 20: 'by hand' }))
+  const next = await saveHome(save)
+  const { merged } = await catchUp(run, cook.dir, { work: await cook.shot(), save: next, ref: 'refs/megacook/order/basil' })
+  expect(merged).toEqual(next)
+  cook.base = next
+  put(join(cook.dir, 'page.txt'), page({ 5: 'by basil', 12: 'more', 20: 'by hand' }))
+
+  await land(run, repo, { from: save.commit, to: first.commit, isBack: true })
+  expect(get(at('page.txt'))).toBe(page({ 20: 'by hand' }))
+  const base = (await without(run, await placeOf(run, root, 'order'), { base: next, from: save.commit, to: first.commit, after: next, ref: 'refs/megacook/order/save' }))!
+  expect(git('show', `${base.commit}:page.txt`)).toBe(page({ 20: 'by hand' }))
+  cook.base = base
+  // The project moves on once more, and the copy keeps all of its own when it catches up.
+  put(at('page.txt'), page({ 20: 'by hand', 28: 'again' }))
+  const last = await saveHome(base)
+  const again = await catchUp(run, cook.dir, { work: await cook.shot(), save: last, ref: 'refs/megacook/order/basil' })
+  expect(again.conflicts).toEqual([])
+  expect(get(join(cook.dir, 'page.txt'))).toBe(page({ 5: 'by basil', 12: 'more', 20: 'by hand', 28: 'again' }))
+  expect(await changes(run, cook.dir, last.commit, again.merged.commit)).toEqual([{ path: 'page.txt', added: 2, removed: 2, isBinary: false }])
+  expect(git('status', '--porcelain')).toBe(' M page.txt\n?? .claude/\n')
 })
 
 test('files that did not change keep their times when a copy catches up', async () => {

@@ -10,21 +10,24 @@ import type { Register } from 'claude-code'
 
 import { COOK_PROMPT, describe, readCap, TICKET_SCHEMA, ticketText } from '../lib/ticket.ts'
 import {
-  brake, cleanUp, COOK, explain, guard, hangTicket, isAgreed, later, leave, letThemCook, loadLeftovers, PANE, refreshSave, settings, settleIn, show, start, stopAll,
+  askIsOver, brake, cleanUp, COOK, explain, guard, hangTicket, isAgreed, isPanelOpen, later, leave, letThemCook, loadLeftovers, noteAsk, PANE, readTending, refreshSave, settings, settleIn, show, start, stopAll,
   takeOrder, takePlate, turnOver,
 } from './kitchen.ts'
-import { editIsOpen, readLeftovers, readOrder, type Engine } from './state.ts'
+import { editIsOpen, readBusy, readLeftovers, readNotice, readOrder, type Engine } from './state.ts'
 import { band, wall } from './wall.tsx'
 
 const HELP = `/megacook <what to build>  Claude writes a ticket for it, and you say go
 /megacook                  open the wall
 /megacook go               start the ticket that is up
-/megacook stop             stop every cook
+/megacook tell <cook> ...  say something to one cook, at work or not
+/megacook keep <cook>      put its work in your project, or undo to take it back
+/megacook fire <cook>      let it go, or rehire it
+/megacook stop             stop every cook, or the one you name
 /megacook status           the order, as text
 /megacook clean            delete the copies an order left behind`
 
 const SUMMARY = 'Cook something big: several agents at once, a wall of what they made, and a spending cap'
-const HINT = '[<what to build> | go | stop | status | clean]'
+const HINT = '[<what to build> | go | tell <cook> <what> | keep <cook> | stop | status | clean]'
 
 const TICKET = 'mcp__megacook__ticket'
 const PLATE = 'mcp__megacook__plate'
@@ -47,7 +50,10 @@ async function enroll($: Engine): Promise<void> {
 /** The order in words, for where no panel can be shown. */
 async function inWords($: Engine): Promise<string> {
   const order = await readOrder($)
-  return order?.stage === 'ticket' ? `${ticketText(order)}\n\nStart it with /megacook go, or say what to change.` : describe(order, { isFull: true })
+  if (order?.stage === 'ticket') return `${ticketText(order)}\n\nStart it with /megacook go, or say what to change.`
+  // What the panel says at its top, for who does not see it.
+  const last = (await readBusy($)) ?? (await readNotice($))?.text
+  return [describe(order, { isFull: true }), last].filter(Boolean).join('\n\n')
 }
 
 export const register: Register = (on, options) => {
@@ -137,6 +143,11 @@ export const register: Register = (on, options) => {
         await cleanUp($, orderId)
         return { text: `The copies and save points of ${orderId} are gone.` }
       }
+      const tending = await readTending($, words)
+      if (tending) {
+        start($, tending.label, tending.job)
+        return (await isPanelOpen($)) ? {} : { text: `${tending.label}. /megacook status says how it went.` }
+      }
       await takeOrder($, words, `Typed /megacook ${words}`)
       return {}
     } catch (error) {
@@ -175,19 +186,16 @@ export const register: Register = (on, options) => {
     }
   })
 
-  // The plate runs only what the person agreed to, and a ticket starts nothing.
-  for (const tool of [TICKET, WALL, PLATE] as const) {
-    on('tool.check', { tool }, async (_, e, next) => {
-      const answer = await next(e)
-      return answer.decision === 'ask' ? { decision: 'allow' } : answer
-    })
-  }
-
-  // A cook may run the ticket's own commands without asking, to the letter as the person read them.
-  on('tool.check', { tool: 'Bash' }, async ($, e, next) => {
+  on('tool.check', async ($, e, next) => {
     const answer = await next(e)
-    if (answer.decision !== 'ask' || !e.agentId) return answer
-    return (await isAgreed($, e.agentId, (e.input as { command?: unknown }).command)) ? { decision: 'allow' } : answer
+    if (answer.decision !== 'ask') return answer
+    // The plate runs only what the person agreed to, and a ticket starts nothing.
+    if (e.tool === TICKET || e.tool === WALL || e.tool === PLATE) return { decision: 'allow' }
+    if (!e.agentId) return answer
+    // A cook may run the ticket's own commands without asking, to the letter as the person read them.
+    if (e.tool === 'Bash' && (await isAgreed($, e.agentId, (e.input as { command?: unknown }).command))) return { decision: 'allow' }
+    await noteAsk($, e.agentId, e.tool, e.input)
+    return answer
   })
 
   // -------------------------------------------------------------- the cooks
@@ -195,7 +203,12 @@ export const register: Register = (on, options) => {
   on('tool.call', async ($, e, next) => {
     if (!e.agentId) return next(e)
     const why = await guard($, e as { agentId: string; tool: string; [key: string]: unknown })
-    return why ? { deny: why } : next(e)
+    if (why) return { deny: why }
+    try {
+      return await next(e)
+    } finally {
+      await askIsOver($, e.agentId)
+    }
   }).catch((_, e, next) => (next.called ? next(e) : e.agentId ? { deny: 'Megacook could not check this call, so it did not run.' } : next(e)))
 
   on('turn.step', async function* ($, e, next) {

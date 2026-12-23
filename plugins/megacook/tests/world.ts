@@ -53,7 +53,7 @@ export type World = {
   focused: string[]
   notes: string[]
   toasts: string[]
-  prompts: { text: string; consent?: string }[]
+  prompts: { text: string }[]
   /** Lets time pass, a second at a time, as a session does. */
   pass: (seconds: number) => Promise<void>
   /** What is in a folder, without what git leaves out. */
@@ -239,6 +239,16 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
       case 'apply': {
         const list = JSON.parse(it.files.get(rest.at(-1)!)!) as { path: string; was?: string; now?: string }[]
         const steps = rest.includes('-R') ? list.map(({ path, was, now }) => ({ path, was: now, now: was })) : list
+        if (rest.includes('--cached')) {
+          const files = { ...indexes.get(index) }
+          if (steps.some(({ path, was }) => files[path] !== was)) return { exitCode: 1, stderr: 'error: patch does not apply' }
+          for (const { path, now } of steps) {
+            if (now === undefined) delete files[path]
+            else files[path] = now
+          }
+          indexes.set(index, files)
+          return {}
+        }
         const bad = steps.find(({ path, was }) => it.files.get(`${dir}/${path}`) !== was)
         if (bad) return { exitCode: 1, stderr: `error: ${bad.path}: patch does not apply` }
         for (const { path, now } of steps) {
@@ -263,6 +273,9 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
         const sorted = Object.fromEntries(Object.entries(merged).sort(([one], [other]) => (one < other ? -1 : 1)))
         return { exitCode: conflicts.length ? 1 : 0, stdout: [treeId(sorted), ...conflicts].map(word => `${word}\0`).join('') }
       }
+      case 'read-tree':
+        if (index) indexes.set(index, { ...filesOf(rest[0]!) })
+        return {}
       case 'checkout':
         fill(dir, filesOf(rest.at(-1)!))
         return {}

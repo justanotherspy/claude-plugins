@@ -4,7 +4,7 @@ import type { RenderInput } from 'claude-code'
 
 import { fit, MOST_BYTES } from '../lib/plate.ts'
 import {
-  clip, commandsOf, count, duration, isHeatOff, isOut, LAST_CALL, money, plain, readCap, spent, spentBy, STANDING,
+  clip, commandsOf, count, duration, isHeatOff, isIn, isOut, LAST_CALL, money, plain, readCap, spent, spentBy, STANDING,
 } from '../lib/ticket.ts'
 import type { Cook, CookStatus, Order, Plate } from '../types'
 import {
@@ -299,7 +299,7 @@ async function wallPage($: Engine, shown: Shown, order: Order) {
   const plates = await readPlates($)
   const pictures = await picturesFor($, plates)
   const out = order.cooks.filter(cook => isOut(cook) || cook.status === 'waiting')
-  const kept = order.cooks.filter(cook => cook.status === 'kept')
+  const kept = order.cooks.filter(isIn)
   const isAsking = await needsYes($, order)
   const isClosed = order.stage === 'done'
   const across = columns >= 60 && order.cooks.length > 1 ? 2 : 1
@@ -371,6 +371,7 @@ function tile($: Engine, { ui, hasCards }: Shown, order: Order, cook: Cook, { wi
   const open = () => go($, { at: 'cook', id: cook.id })
   const rest = [
     picture,
+    cook.asks !== undefined && <Text color="warning">Waits for your yes: {clip(cook.asks, 80)}</Text>,
     words && <Text dimColor={!plate?.isBad} color={plate?.isBad ? 'error' : undefined}>{words}</Text>,
     stamp && <Text color="warning" weight="bold">{stamp}</Text>,
     cook.note && <Text color={cook.status === 'failed' ? 'error' : 'warning'}>{clip(cook.note, 160)}</Text>,
@@ -414,11 +415,11 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
   const size = plate?.picture && fit(plate.picture, { columns: Math.min(columns, 90), rows: Math.max(10, rows - 12) })
   const stamp = stampOf(order, cook, plate)
   const isAsking = await needsYes($, order)
-  const other = order.kind === 'takes' ? order.cooks.find(one => one.status === 'kept' && one.id !== cook.id) : undefined
+  const other = order.kind === 'takes' ? order.cooks.find(one => isIn(one) && one.id !== cook.id) : undefined
   const isIdle = !isOut(cook) && cook.status !== 'waiting'
   const isClosed = order.stage === 'done'
   const canLand = isIdle && cook.path !== undefined && cook.status !== 'kept' && cook.status !== 'fired'
-  const canWork = isIdle && !isClosed && cook.status !== 'fired'
+  const canHear = !isClosed && cook.status !== 'fired'
   const hasFailed = cook.tasted !== undefined && cook.tasted.tree === cook.work?.tree
   const act = (label: string, job: () => Promise<unknown>) => () => start($, label, job)
   leadTo($, canLand ? (other ? 'swap' : 'keep') : 'back', `cook ${cook.id} ${cook.status}`)
@@ -436,6 +437,7 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
           {[clockOf(cook, clock), money(spentBy(cook)), cook.files.length ? `may touch ${cook.files.join(', ')}` : ''].filter(Boolean).join(' · ')}
         </Text>
         {cook.status === 'cooking' && cook.doing && <Text dimColor wrap="truncate-end">{cook.doing}</Text>}
+        {cook.asks !== undefined && <Text color="warning">Waits for your yes: {cook.asks}</Text>}
         {cook.note && <Text color={cook.status === 'failed' ? 'error' : 'warning'}>{cook.note}</Text>}
         {cook.toSay && cook.status === 'waiting' && <Text dimColor>In line to hear: {clip(cook.toSay, 200)}</Text>}
       </Box>
@@ -485,19 +487,19 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
       <Box columnGap={1} flexWrap="wrap">
         {canLand && !other && <Button key="keep" hotkey="k" label="It cooked, keep it" variant="primary" onPress={act('Trying it, then putting it in your project', () => keepIt($, at))} />}
         {canLand && !other && hasFailed && <Button key="force" label="Keep it anyway" onPress={act('Putting it in your project', () => keepIt($, at, { isForced: true }))} />}
-        {canLand && other && <Button key="swap" label={`Take ${other.name}'s back`} variant="primary" onPress={act('Taking it out of your project', () => takeBack($, { orderId: order.id, id: other.id }))} />}
-        {cook.status === 'kept' && <Button key="undo" hotkey="u" label="Take it back" onPress={act('Taking it out of your project', () => takeBack($, at))} />}
+        {canLand && other && <Button key="swap" label={`Take ${other.name}'s back`} variant="primary" onPress={act('Taking it out of your project', () => takeBack($, { orderId: order.id, id: other.id }, { isAll: true }))} />}
+        {isIn(cook) && cook.status !== 'prepping' && <Button key="undo" hotkey="u" label="Take it back" onPress={act('Taking it out of your project', () => takeBack($, at))} />}
         {cook.path !== undefined && cook.status !== 'prepping' && !isAsking && <Button key="look" hotkey="l" label="Look again" onPress={act(`Looking at what ${cook.name} has`, () => takePlate($, at))} />}
-        {canWork && cook.path !== undefined && <Button key="overcooked" hotkey="o" label="Overcooked, simplify it" onPress={act(`Sending ${cook.name} back`, () => backToWork($, at, OVERCOOKED))} />}
+        {canHear && isIdle && cook.path !== undefined && <Button key="overcooked" hotkey="o" label="Overcooked, simplify it" onPress={act(`Sending ${cook.name} back`, () => backToWork($, at, OVERCOOKED))} />}
         {(isOut(cook) || cook.status === 'waiting') && <Button key="stop" hotkey="x" label="Stop" onPress={act(`Stopping ${cook.name}`, () => stopCook($, at, 'stopped'))} />}
-        {cook.status !== 'fired' && cook.status !== 'kept' && <Button key="fire" label="You're fired" onPress={act(`Letting ${cook.name} go`, () => stopCook($, at, 'fired'))} />}
+        {cook.status !== 'fired' && !isIn(cook) && <Button key="fire" label="You're fired" onPress={act(`Letting ${cook.name} go`, () => stopCook($, at, 'fired'))} />}
         {cook.status === 'fired' && !isClosed && <Button key="rehire" label="No, you're rehired" variant="primary" onPress={act(`Getting ${cook.name} back`, () => backToWork($, at, REHIRED))} />}
         <Button key="back" hotkey="b" label="Back to the wall" onPress={() => go($, { at: 'wall' })} />
       </Box>
-      {canWork && (
+      {canHear && (
         <Input
-          {...field($, `work-${cook.id}`, 'Sending it back', words => backToWork($, at, words))}
-          label="Back to work"
+          {...field($, `work-${cook.id}`, 'Passing it on', words => backToWork($, at, words))}
+          label={isIdle ? 'Back to work' : `Tell ${cook.name}`}
           placeholder="the car should drift more, and lose the lens flare"
           submitLabel="send"
         />

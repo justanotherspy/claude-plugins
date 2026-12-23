@@ -9,6 +9,8 @@ export const LAST_CALL = 0.8
 export const HIGHEST_CAP = 500
 
 const NAMES = ['Basil', 'Miso', 'Pepper', 'Saffron', 'Clove', 'Nori', 'Sage', 'Tahini']
+/** What gets written where a command should have been left out. */
+const NO_COMMAND = /^(?:true|:|none|null|n\/a|-)$/i
 const LIMITS = { title: 80, dish: 80, brief: 4000, counts: 400, line: 600, command: 500, files: 20 }
 
 export const STANDING: Record<CookStatus, string> = {
@@ -23,6 +25,8 @@ export const STANDING: Record<CookStatus, string> = {
   failed: 'failed',
 }
 
+/** Whether anything of a cook's is in the project now, whatever it is doing. */
+export const isIn = (cook: Cook): boolean => Boolean(cook.landed?.length)
 export const isOut = (cook: Cook): boolean => cook.status === 'prepping' || cook.status === 'cooking'
 
 // ----------------------------------------------------------------- small words
@@ -189,13 +193,14 @@ export function readTicket(input: Record<string, unknown>): { ticket: Ticket; pr
     }
   })
 
+  const command = (key: 'prep' | 'show' | 'taste') => (NO_COMMAND.test(String(input[key]).trim()) ? undefined : text(input[key], key, LIMITS.command, true))
   const rest = {
     look: text(input.look, 'look', LIMITS.line),
     leaveOut: text(input.leave_out, 'leave_out', LIMITS.line),
     firstBite: text(input.first_bite, 'first_bite', LIMITS.line),
-    prep: text(input.prep, 'prep', LIMITS.command, true),
-    show: text(input.show, 'show', LIMITS.command, true),
-    taste: text(input.taste, 'taste', LIMITS.command, true),
+    prep: command('prep'),
+    show: command('show'),
+    taste: command('taste'),
   }
   if (problems.length || !title || !kind) return { problems }
   const set = Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)) as Partial<typeof rest>
@@ -222,7 +227,7 @@ How you work:
 - Do not make what the ticket leaves out, and do not add extras nobody asked for.
 - Make original work. Do not copy the name, the art or the design of a real product or game, released or not.
 - Do not commit, branch, push, stash or touch other worktrees. Megacook saves your copy by itself.
-- Some commands may be refused, since nobody is there to approve them. Find another way or say what you could not do. Do not try to get around it.
+- A command may stop you until the person says yes to it, and they may be looking elsewhere. The ticket's check needs no yes when you run it by itself, exactly as written. Run few other commands, and none only to look around: read files with your file tools. When one is refused, find another way or say what you could not do, and do not try to get around it.
 
 When you are done, say in at most five short sentences what you made, how you know that it works, and what is still wrong or missing. Say it plainly when something does not work.`
 
@@ -259,7 +264,7 @@ export function describe(order: Order | null, { isFull = false } = {}): string {
   const lines = [`${order.title} (${order.kind === 'takes' ? 'takes, one is kept' : 'stations, all are kept'}): ${{ ticket: 'the ticket waits for a yes', cooking: 'open', done: 'closed' }[order.stage]}. ${money(spent(order))} of ${money(order.cap)}, an estimate at API prices.`]
   for (const cook of order.cooks) {
     const work = cook.changed.length ? `, ${count(cook.changed.length, 'file')} changed` : ''
-    lines.push(`- ${cook.name}: ${STANDING[cook.status]}, ${cook.dish}${work}${cook.note ? `. ${cook.note}` : ''}`)
+    lines.push(`- ${cook.name}: ${STANDING[cook.status]}, ${cook.dish}${work}${cook.note ? `. ${cook.note}` : ''}${cook.asks ? `. Waits for a yes to: ${cook.asks}` : ''}`)
     if (!isFull) continue
     if (cook.path) lines.push(`  Copy: ${cook.path}`)
     if (cook.said) lines.push(`  It said: ${clip(cook.said.replace(/\s+/g, ' '), 600)}`)
