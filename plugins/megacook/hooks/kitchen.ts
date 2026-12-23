@@ -20,7 +20,7 @@ import {
 } from '../lib/ticket.ts'
 import type { Cook, MegacookPage, Mess, Order, Plate, Repo, Snap } from '../types'
 import {
-  editAgreed, editBusy, editIsOpen, editLeftovers, editNotice, editNow, editOrder, editPage, editPlates, readAgreed, readIsOpen, readOrder, readPlates, type Engine,
+  editAgreed, editBusy, editIsOpen, editLeftovers, editNotice, editNow, editOrder, editPage, editPlates, orderNow, readAgreed, readIsOpen, readOrder, readPlates, type Engine,
 } from './state.ts'
 
 export const PANE = 'megacook'
@@ -201,11 +201,14 @@ export const isHired = (agentId: string): boolean => hired.has(agentId)
 
 /** The cook an agent works for. An agent takes its first step before its id is written down here, so that is waited for. */
 async function workerOf($: Engine, agentId: string): Promise<(Seat & { at: At }) | undefined> {
+  let found = await cookOf($, agentId)
+  if (found || !(await isCook($, agentId))) return found
   for (let waited = 0; ; waited += 100) {
-    // Asked before looking, and not after: an id may be written down while the order is on its way here.
+    // Asked before looking, and not after: an id may be written down in between.
     const isLast = hiring.size === 0 || waited >= HIRE_MS
-    const found = await cookOf($, agentId)
-    if (found || isLast || !(await isCook($, agentId))) return found
+    await orderNow($)
+    found = await cookOf($, agentId)
+    if (found || isLast) return found
     await $.clock.sleep(100)
   }
 }
@@ -830,8 +833,9 @@ export async function noteAsk($: Engine, agentId: string, tool: string, input: u
 
 /** It got its answer. */
 export async function askIsOver($: Engine, agentId: string): Promise<void> {
-  const found = await cookOf($, agentId)
-  if (found?.cook.asks !== undefined) await editCook($, found.at, cook => omit(cook, 'asks'))
+  // The question came up while the call was under way, after this hook had looked at the order.
+  const cook = (await orderNow($))?.cooks.find(one => one.agentId === agentId)
+  if (cook?.asks !== undefined) await editOrder($, order => order && { ...order, cooks: order.cooks.map(one => (one.agentId === agentId ? omit(one, 'asks') : one)) })
 }
 
 /** A cook's turn is over. */

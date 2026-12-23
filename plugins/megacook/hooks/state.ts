@@ -33,6 +33,14 @@ export async function editOrder($: Engine, edit: (now: Order | null) => Order | 
   return update($, order, edit, { lasts: 'transcript' })
 }
 
+/**
+ * The order as it is this very moment. A hook that reads a value a second time gets its first answer again, whatever
+ * was written since, until it writes that value itself. So whoever has waited for something in a hook asks this way.
+ */
+export async function orderNow($: Engine): Promise<Order | null> {
+  return editOrder($, now => now)
+}
+
 export async function readPlates($: Engine): Promise<Record<string, Plate>> {
   return read($, plates)
 }

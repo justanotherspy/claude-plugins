@@ -59,21 +59,34 @@ describe('one agent for each cook', () => {
   test('takes its first step before anyone here knows its id', async ($, on) => {
     const it = world(on)
     const out = requests(on)
-    const kept = memory(on)
-    const [started, looked] = [gate(), gate()]
+    const started = gate()
     it.hold = started.wait
     await cooking($, it, parts(1))
     const id = agentOf(it, 'Basil')
     const first = step($, id)
     await it.clock.advance(100)
-    // Its id is written down while the order, without it, is on its way to who asked for it.
-    kept.slow = looked.wait
-    await it.clock.advance(100)
-    expect(kept.slow).toBe(undefined)
+    expect(out).toEqual([])
+    started.open()
+    await it.pass(1)
+    expect((await first).answer).toBe('on it')
+    expect(out).toEqual([id])
+  })
+
+  test('takes its first step just as its id is written down', async ($, on) => {
+    const it = world(on)
+    const out = requests(on)
+    const [started, listed] = [gate(), gate()]
+    it.hold = started.wait
+    await cooking($, it, parts(1))
+    const id = agentOf(it, 'Basil')
+    // The step has read the order, without the id, and now asks whose agent this is.
+    it.lists = [undefined, listed.wait]
+    const first = step($, id)
+    await it.clock.advance(1)
+    expect(it.lists).toEqual([])
     started.open()
     await it.clock.advance(1)
-    expect(JSON.stringify(kept.get('order'))).toContain(id)
-    looked.open()
+    listed.open()
     await it.pass(1)
     expect((await first).answer).toBe('on it')
     expect(out).toEqual([id])
@@ -202,6 +215,18 @@ describe('the cap', () => {
 })
 
 describe('who is at work', () => {
+  test('a question is off the wall once it has its answer', async ($, on) => {
+    const it = world(on)
+    const asked: string[] = []
+    on('tool.check', (_, e) => (asked.push(e.tool), { decision: 'ask' }) as never)
+    const ui = await cooking($, it, parts(1))
+    // The engine asks in the middle of the call. Nobody is there to say yes, which is a no.
+    await $.tool.call({ tool: 'Bash', command: 'npm install left-pad', agentId: agentOf(it, 'Basil') } as never).catch(() => {})
+    await it.pass(1)
+    expect(asked).toContain('Bash')
+    expect(await shown(ui)).not.toContain('Waits for')
+  })
+
   test('a cook that failed and is woken by someone else is on the wall again, and stop stops it', async ($, on) => {
     const it = world(on)
     requests(on)

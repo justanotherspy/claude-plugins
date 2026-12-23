@@ -54,6 +54,8 @@ export type World = {
   isLost: boolean
   /** Holds back the answer that an agent has started. The agent itself is there, and at work, before that. */
   hold: Promise<void> | undefined
+  /** What the next looks at the list of agents wait for, one after the other. */
+  lists: (Promise<void> | undefined)[]
   isPlaced: boolean
   isOpen: boolean
   /** How the panel was opened, each time. */
@@ -80,7 +82,7 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
     links: new Map(), commands: {}, ran: [],
     git: { isRepo: true, version: 'git version 2.51.0', ignores: [], loose: '0 0', refs: new Map(), worktrees: new Map() },
     agents: [], spawned: [], sent: [], stopped: [], registered: [], settings: {}, taken: [],
-    isDeaf: false, isLost: false, hold: undefined, isPlaced: true, isOpen: false, opened: [], focused: [], notes: [], toasts: [], prompts: [],
+    isDeaf: false, isLost: false, hold: undefined, lists: [], isPlaced: true, isOpen: false, opened: [], focused: [], notes: [], toasts: [], prompts: [],
     pass: async seconds => {
       for (let second = 0; second < seconds; second++) await clock.advance(1000)
     },
@@ -130,7 +132,10 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
   // ------------------------------------------------------------------ agents
 
   on('agent.limits', () => ({ value: { isBackgroundEnabled: true } as never }))
-  on('agent.list', () => (it.isLost ? { deny: 'agent.list failed' } : { value: it.agents }) as never)
+  on('agent.list', async () => {
+    await it.lists.shift()
+    return (it.isLost ? { deny: 'agent.list failed' } : { value: it.agents }) as never
+  })
   on('agent.spawn', async (_, e) => {
     const agentId = `agent-${it.agents.length + 1}`
     const { subagent_type: type, cwd = '' } = e as unknown as { subagent_type: string; cwd?: string }
