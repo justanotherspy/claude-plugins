@@ -39,6 +39,9 @@ export type Dish = {
   counts?: string
   /** The files it may touch: paths, folders or patterns. Empty for a take, which has the project to itself. */
   files: string[]
+  /** Its own commands, in place of the order's. */
+  show?: string
+  taste?: string
 }
 
 export type Cook = Dish & {

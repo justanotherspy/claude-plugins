@@ -5,7 +5,7 @@ import type { RenderInput } from 'claude-code'
 import { whereTo, type Aim } from '../lib/keys.ts'
 import { fit, MOST_BYTES } from '../lib/plate.ts'
 import {
-  clip, commandsOf, count, duration, isHeatOff, isIn, isOut, LAST_CALL, money, plain, readCap, spent, spentBy, STANDING,
+  clip, commandsFor, commandsOf, count, duration, isHeatOff, isIn, isOut, LAST_CALL, money, names, plain, readCap, spent, spentBy, STANDING,
 } from '../lib/ticket.ts'
 import type { Cook, CookStatus, Order, Plate } from '../types'
 import {
@@ -178,12 +178,7 @@ async function openClean($: Engine): Promise<void> {
 /** The commands that will run on this computer, whole. */
 function commandList({ ui }: Shown, order: Order) {
   const { Box, Text } = ui
-  const rows = [
-    ['To get a copy ready', order.prep],
-    ['To show the work', order.show],
-    ['Before it lands', order.taste],
-  ].filter((row): row is [string, string] => row[1] !== undefined)
-  return rows.map(([when, command]) => (
+  return commandsOf(order).map(({ when, command }) => (
     <Box key={when} flexDirection="column">
       <Text dimColor>{when}</Text>
       <Text mono color="warning">  $ {command}</Text>
@@ -237,9 +232,9 @@ function ticketPage($: Engine, shown: Shown, order: Order) {
         </Box>
       )}
       <Box flexDirection="column">
-        <Text>{commandsOf(order).length ? 'These run on this computer, in every copy:' : 'No commands will run besides what the cooks do themselves.'}</Text>
+        <Text>{commandsOf(order).length ? "These run on this computer, in the cooks' copies:" : 'No commands will run besides what the cooks do themselves.'}</Text>
         {commandList(shown, order)}
-        {!order.show && <Text color="warning">Without a command that shows the work, the wall has no pictures. Send the ticket back to get one.</Text>}
+        {!order.cooks.some(cook => commandsFor(order, cook).show) && <Text color="warning">Without a command that shows the work, the wall has no pictures. Send the ticket back to get one.</Text>}
       </Box>
       {order.isNew && <Text>This folder has no git yet, so this starts with git init. Nothing is committed to a branch of yours.</Text>}
       <Input
@@ -378,7 +373,6 @@ async function wallPage($: Engine, shown: Shown, order: Order) {
   )
 }
 
-const names = (cooks: Cook[]): string => cooks.map(({ name }) => name).join(', ').replace(/, ([^,]+)$/, ' and $1')
 
 /** How the order stands, in a few words: `2 cooking, 1 plated`. */
 function headline(order: Order): string {
@@ -530,7 +524,7 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
 
       {hasFailed && (
         <Box flexDirection="column">
-          <Text color="error">The taste test failed on this ({order.taste}):</Text>
+          <Text color="error">The taste test failed on this ({commandsFor(order, cook).taste}):</Text>
           <Text mono>{cook.tasted!.text || 'It printed nothing.'}</Text>
         </Box>
       )}

@@ -56,6 +56,8 @@ export function duration(ms: number): string {
   return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : minutes ? `${minutes}m ${String(seconds % 60).padStart(2, '0')}s` : `${seconds}s`
 }
 
+export const names = (cooks: { name: string }[]): string => cooks.map(({ name }) => name).join(', ').replace(/, ([^,]+)$/, ' and $1')
+
 export const count = (many: number, one: string, more = `${one}s`): string => `${many} ${many === 1 ? one : more}`
 
 export function readCap(text: string): number | undefined {
@@ -127,6 +129,8 @@ export const TICKET_SCHEMA = {
           brief: { type: 'string', description: 'Everything this cook needs. It has seen none of this conversation: name the files, the functions, the behavior wanted and what done looks like.' },
           counts: { type: 'string', description: 'Exact numbers and sizes, such as "3 cars, 1 track, 800x600".' },
           files: { type: 'array', items: { type: 'string' }, description: 'Stations only: the paths, folders or patterns this cook may touch, relative to the repository root. No two stations may share one.' },
+          show: { type: 'string', description: "This cook's own show command, in place of the ticket's. For stations whose parts are looked at in different ways." },
+          taste: { type: 'string', description: "This cook's own taste command, in place of the ticket's. It has to pass with only this cook's part there." },
         },
         required: ['dish', 'brief'],
       },
@@ -135,8 +139,8 @@ export const TICKET_SCHEMA = {
     leave_out: { type: 'string', description: 'What not to build, and what nobody may touch.' },
     first_bite: { type: 'string', description: 'The smallest version worth looking at. Every cook makes it before anything else.' },
     prep: { type: 'string', description: 'One shell line that makes a fresh copy of the repository ready, such as "npm ci". $PROJECT is the original folder. Leave it out when nothing is needed.' },
-    show: { type: 'string', description: 'One shell line that shows the result: it writes a PNG of about 800x600 to "$PLATE", or prints text. It runs in each copy, may use $PORT, and must stop whatever it starts.' },
-    taste: { type: 'string', description: 'One shell line that fails when the result is broken, such as "npm test". It runs before anything lands.' },
+    show: { type: 'string', description: 'One shell line that shows the result: it writes a PNG of about 800x600 to "$PLATE", or prints text. It runs in every copy, where only that cook\'s part is there, may use $PORT, and must stop whatever it starts.' },
+    taste: { type: 'string', description: 'One shell line that fails when the result is broken, such as "npm test". It runs in a cook\'s copy before its part lands, so it may not count on parts that other cooks are still making.' },
   },
   required: ['title', 'kind', 'cooks'],
 } as const
@@ -155,6 +159,7 @@ export function readTicket(input: Record<string, unknown>): { ticket: Ticket; pr
     if (isLine && (clean !== value.trim() || clean.includes('\n'))) problems.push(`${name} has to be one line of plain text. Put a longer one in a script file.`)
     return clean || undefined
   }
+  const command = (value: unknown, name: string) => (NO_COMMAND.test(String(value).trim()) ? undefined : text(value, name, LIMITS.command, true))
   const title = text(input.title, 'title', LIMITS.title)
   if (!title) problems.push('The ticket needs a title.')
   const kind = input.kind === 'takes' || input.kind === 'stations' ? input.kind : undefined
@@ -183,7 +188,9 @@ export function readTicket(input: Record<string, unknown>): { ticket: Ticket; pr
     }
     if (files.length > LIMITS.files) problems.push(`${where}.files has more than ${LIMITS.files} entries. Name folders instead.`)
     if (kind === 'stations' && !files.length) problems.push(`${where} needs the files or folders it owns.`)
-    return { id: name.toLowerCase(), name, dish: dish ?? '', brief: brief ?? '', ...(counts ? { counts } : {}), files: kind === 'takes' ? [] : files }
+    const show = command(one.show, `${where}.show`)
+    const taste = command(one.taste, `${where}.taste`)
+    return { id: name.toLowerCase(), name, dish: dish ?? '', brief: brief ?? '', ...(counts && { counts }), files: kind === 'takes' ? [] : files, ...(show && { show }), ...(taste && { taste }) }
   })
 
   dishes.forEach((one, index) => {
@@ -193,14 +200,13 @@ export function readTicket(input: Record<string, unknown>): { ticket: Ticket; pr
     }
   })
 
-  const command = (key: 'prep' | 'show' | 'taste') => (NO_COMMAND.test(String(input[key]).trim()) ? undefined : text(input[key], key, LIMITS.command, true))
   const rest = {
     look: text(input.look, 'look', LIMITS.line),
     leaveOut: text(input.leave_out, 'leave_out', LIMITS.line),
     firstBite: text(input.first_bite, 'first_bite', LIMITS.line),
-    prep: command('prep'),
-    show: command('show'),
-    taste: command('taste'),
+    prep: command(input.prep, 'prep'),
+    show: command(input.show, 'show'),
+    taste: command(input.taste, 'taste'),
   }
   if (problems.length || !title || !kind) return { problems }
   const set = Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)) as Partial<typeof rest>
@@ -212,7 +218,20 @@ export function newOrder(ticket: Ticket, { id, cap }: { id: string; cap: number 
   return { ...rest, id, cap, stage: 'ticket', cooks: dishes.map(dish => ({ ...dish, status: 'waiting', bills: {}, changed: [], strays: [], mustFix: [] })) }
 }
 
-export const commandsOf = (order: Order): string[] => [order.prep, order.show, order.taste].filter((command): command is string => command !== undefined)
+/** The commands that run in one cook's copy: its own where the ticket gives it one, or else the order's. */
+export const commandsFor = (order: Order, cook: Cook): Pick<Order, 'prep' | 'show' | 'taste'> => ({ prep: order.prep, show: cook.show ?? order.show, taste: cook.taste ?? order.taste })
+
+/** Every command of the order that will run, and what for, in the order a person reads them. */
+export function commandsOf(order: Order): { when: string; command: string }[] {
+  const rows = order.prep ? [{ when: 'To get a copy ready', command: order.prep }] : []
+  for (const key of ['show', 'taste'] as const) {
+    const say = (whose: string) => (key === 'show' ? `To show ${whose}` : `Before ${whose} lands`)
+    const shared = order.cooks.filter(cook => !cook[key])
+    if (order[key] && shared.length) rows.push({ when: say(shared.length === order.cooks.length ? 'the work' : `the work of ${names(shared)}`), command: order[key] })
+    for (const cook of order.cooks) if (cook[key]) rows.push({ when: say(`${cook.name}'s work`), command: cook[key] })
+  }
+  return rows
+}
 
 // -------------------------------------------------------------- what cooks read
 
@@ -221,7 +240,7 @@ export const COOK_PROMPT = `You are a cook in a Megacook kitchen: one of several
 How you work:
 - Your copy is the folder you are in. Work only there. Your changes land in the real project if the person keeps them, so leave no scratch files behind.
 - Make the first bite first: the smallest version that can be looked at. Then put it on the plate, look at it, and go on from there.
-- Put your work on the plate with the plate tool (mcp__megacook__plate) whenever there is something new to see, and at least once before you finish. It runs the order's show command in your copy, and you see what the person sees. When it looks wrong, or it failed, fix that before anything else.
+- Put your work on the plate with the plate tool (mcp__megacook__plate) whenever there is something new to see, and at least once before you finish. It runs the ticket's show command in your copy, and you see what the person sees. When it looks wrong, or it failed, fix that before anything else.
 - Exact counts are exact. If the ticket says three cars, make three.
 - If you own a station, touch only the files on your ticket. When something outside it has to change, say so in your report instead.
 - Do not make what the ticket leaves out, and do not add extras nobody asked for.
@@ -234,6 +253,7 @@ When you are done, say in at most five short sentences what you made, how you kn
 /** What a cook is told when it starts. */
 export function briefFor(order: Order, cook: Cook, folder: string): string {
   const others = order.cooks.filter(({ id }) => id !== cook.id)
+  const { show, taste } = commandsFor(order, cook)
   const parts = [
     `You are ${cook.name}. The order: ${order.title}.`,
     order.kind === 'takes'
@@ -247,8 +267,8 @@ export function briefFor(order: Order, cook: Cook, folder: string): string {
     order.leaveOut && `Leave out: ${order.leaveOut}`,
     order.kind === 'stations' && `Your station, the only files you may touch: ${cook.files.join(', ')}`,
     order.kind === 'stations' && others.length > 0 && `The other stations:\n${others.map(other => `- ${other.name}: ${other.dish} (${other.files.join(', ')})`).join('\n')}`,
-    order.show ? `The plate tool runs this in your copy: ${order.show}` : 'This order has no show command, so the plate shows only which files changed.',
-    order.taste && `Before your work is kept, this has to pass in your copy. You may run it yourself, exactly as written: ${order.taste}`,
+    show ? `The plate tool runs this in your copy: ${show}` : 'This order has no show command, so the plate shows only which files changed.',
+    taste && `Before your work is kept, this has to pass in your copy. You may run it yourself, exactly as written: ${taste}`,
   ]
   return parts.filter(Boolean).join('\n\n')
 }
@@ -282,10 +302,8 @@ export function ticketText(order: Order): string {
     order.look && `The look: ${order.look}`,
     order.firstBite && `First bite: ${order.firstBite}`,
     order.leaveOut && `Leaves out: ${order.leaveOut}`,
-    commandsOf(order).length > 0 && 'Runs on this computer, in each copy:',
-    order.prep && `- to get ready: ${order.prep}`,
-    order.show && `- to show it: ${order.show}`,
-    order.taste && `- before it lands: ${order.taste}`,
+    commandsOf(order).length > 0 && "Runs on this computer, in the cooks' copies:",
+    ...commandsOf(order).map(({ when, command }) => `- ${when[0]!.toLowerCase()}${when.slice(1)}: ${command}`),
     `Heat cap: ${money(order.cap)} at API prices.`,
     order.isNew && 'This folder has no git yet, so it starts with git init.',
   ].filter(Boolean).join('\n')

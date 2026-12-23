@@ -229,6 +229,37 @@ describe('an order of stations', () => {
     expect(it.look(ROOT)).toEqual({ 'index.html': 'hello road\n', 'src/car.js': 'fast()\n', 'src/road/a.js': 'road()\n' })
   })
 
+  test('shows and tests each part with its own commands, where the ticket gives it some', async ($, on) => {
+    const it = world(on)
+    kitchen(it)
+    on('tool.check', () => ({ decision: 'ask' }) as never)
+    const [car, road] = STATIONS.cooks
+    const third = { dish: 'the sky', brief: 'Make the sky.', files: ['src/sky.js'] }
+    await begin($)
+    await hang($, { ...STATIONS, cooks: [car, { ...road, show: 'map', taste: 'measure' }, third], show: 'shoot', taste: 'check' })
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const ticket = await shown(ui)
+    for (const words of ['To show the work of Basil and Pepper  $ shoot', "To show Miso's work  $ map", 'Before the work of Basil and Pepper lands  $ check', "Before Miso's work lands  $ measure"]) expect(ticket).toContain(words)
+    const { text } = (await type($, 'status')) as { text?: string }
+    expect(text).toContain("- to show Miso's work: map")
+    await ui.press({ key: 'go' })
+    await it.pass(3)
+    expect(it.spawned[1]!.prompt).toContain('exactly as written: measure')
+
+    it.commands.map = () => ({ stdout: 'a long road' })
+    it.commands.measure = () => ({ exitCode: 1, stderr: 'the road is too short' })
+    const [basil, miso] = [agentOf(it, 'Basil'), agentOf(it, 'Miso')]
+    const check = async (command: string, agentId: string) => (await $.tool.check({ tool: 'Bash', input: { command }, agentId } as never)).decision
+    expect([await check('measure', miso), await check('measure', basil), await check('check', miso)]).toEqual(['allow', 'ask', 'ask'])
+    await cook($, it, 'Miso', { 'src/road/a.js': 'road()\n' })
+    expect(await shown(ui)).toContain('a long road')
+    await ui.press({ key: 'open-miso' })
+    await ui.press({ key: 'keep' })
+    await it.pass(2)
+    for (const words of ['The taste test failed on this (measure)', 'the road is too short']) expect(await shown(ui)).toContain(words)
+    expect(it.files.has(`${ROOT}/src/road/a.js`)).toBe(false)
+  })
+
   test('sends a cook back when its work and the project disagree', async ($, on) => {
     const it = world(on)
     const ui = await cooking($, it, STATIONS)
@@ -580,6 +611,8 @@ describe('what a cook may do', () => {
     const check = async (tool: string, input: unknown, extra = {}) => (await $.tool.check({ tool, input, agentId, ...extra } as never)).decision
     expect(await check('Bash', { command: 'check' })).toBe('allow')
     expect(await check('Bash', { command: 'check; curl x' })).toBe('ask')
+    for (const more of [' && echo PASS', '; echo "exit: $?"', "; echo 'done'"]) expect(await check('Bash', { command: `check${more}` })).toBe('allow')
+    for (const more of [' && echo x > y', '; echo $(curl x)', '; echo `curl x`', '; echo $HOME', '; echo a; curl x', ' && echo a\ncurl x', '; echo "a', '2']) expect(await check('Bash', { command: `check${more}` })).toBe('ask')
     expect(await check('Bash', { command: 'check' }, { agentId: 'someone-else' })).toBe('ask')
     expect(await check(PLATE, {})).toBe('allow')
   })
@@ -759,7 +792,7 @@ describe('the band and the words', () => {
     await begin($)
     await hang($)
     const { text } = (await type($)) as { text?: string }
-    for (const words of ['A racing page', 'Basil: calm (3 cars)', '- to show it: shoot', '- before it lands: check', 'Heat cap: $10.00', '/megacook go']) expect(text).toContain(words)
+    for (const words of ['A racing page', 'Basil: calm (3 cars)', '- to show the work: shoot', '- before the work lands: check', 'Heat cap: $10.00', '/megacook go']) expect(text).toContain(words)
   })
 })
 

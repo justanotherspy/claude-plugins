@@ -13,7 +13,7 @@ import {
   type Ran, type Run,
 } from '../lib/git.ts'
 import {
-  briefFor, clip, commandsOf, count, covers, describe, HIGHEST_CAP, isHeatOff, isIn, isOut, LAST_CALL, mergeNote, money, newOrder, plain, readCap, readTicket, spent, tail,
+  briefFor, clip, commandsFor, count, covers, describe, HIGHEST_CAP, isHeatOff, isIn, isOut, LAST_CALL, mergeNote, money, newOrder, plain, readCap, readTicket, spent, tail,
 } from '../lib/ticket.ts'
 import type { Cook, MegacookPage, Mess, Order, Plate, Snap } from '../types'
 import {
@@ -217,7 +217,7 @@ export async function hangTicket($: Engine, input: Record<string, unknown>): Pro
   await editAgreed($, () => null)
   await hush($)
   const isShown = await show($)
-  return `The ticket is up${isShown ? ' on the wall' : ''}. Nothing has started: the person reads it, and ${isShown ? 'presses "Let them cook" or types /megacook go' : 'types /megacook go'}. Tell them in one line that it is up, and stop there. Do not make any of it yourself.${ticket.show ? '' : ' It has no show command, so the wall can show no pictures of the work.'}`
+  return `The ticket is up${isShown ? ' on the wall' : ''}. Nothing has started: the person reads it, and ${isShown ? 'presses "Let them cook" or types /megacook go' : 'types /megacook go'}. Tell them in one line that it is up, and stop there. Do not make any of it yourself.${ticket.show || ticket.dishes.some(dish => dish.show) ? '' : ' It has no show command, so the wall can show no pictures of the work.'}`
 }
 
 /** The person said yes to what the ticket says. */
@@ -425,11 +425,12 @@ export async function takePlate($: Engine, at: At): Promise<{ plate: Plate; png?
   return onStove(async () => {
     const { order, cook } = await need($, at)
     const file = `${cook.path}/.megacook/plate.png`
+    const { show } = commandsFor(order, cook)
     let ran: Ran | undefined
-    if (order.show) {
+    if (show) {
       await mustBeAgreed($, at)
       if (await $.fs.exists(file)) await $.fs.remove(file)
-      ran = await runInCopy($, at, order.show, { timeoutMs: SHOW_MS, env: { PLATE: file } })
+      ran = await runInCopy($, at, show, { timeoutMs: SHOW_MS, env: { PLATE: file } })
     }
     const { tree } = await saveCopy($, at)
     const { cook: now } = await need($, at)
@@ -440,7 +441,7 @@ export async function takePlate($: Engine, at: At): Promise<{ plate: Plate; png?
       text: ran ? outputOf(ran, 12) : now.changed.slice(0, 12).map(({ path, added, removed }) => `${path}  +${added} -${removed}`).join('\n') || 'No file has changed yet.',
     }
     let png: string | undefined
-    if (order.show && (await $.fs.exists(file))) {
+    if (show && (await $.fs.exists(file))) {
       const { size } = await $.fs.stat(file)
       const read = size > MOST_BYTES ? { trouble: `The picture is ${(size / 1024 / 1024).toFixed(1)} MB, too large to show. About 800x600 is right.` } : readPicture((png = (await $.fs.read(file, { as: 'bytes' })).base64))
       if (read.trouble === undefined) {
@@ -452,7 +453,7 @@ export async function takePlate($: Engine, at: At): Promise<{ plate: Plate; png?
         plate.text = [read.trouble, plate.text].filter(Boolean).join('\n')
       }
     }
-    if (ran && !plate.picture && !plate.isBad && /\bPLATE\b/.test(order.show!)) {
+    if (ran && !plate.picture && !plate.isBad && /\bPLATE\b/.test(show!)) {
       plate.isBad = true
       plate.text = [plate.text, 'The show command made no picture.'].filter(Boolean).join('\n')
     }
@@ -743,7 +744,7 @@ export async function guard($: Engine, e: { agentId: string; tool: string; [key:
   }
   if (e.tool === 'Bash') {
     const command = String(e.command ?? '')
-    if (commandsOf(order).includes(command)) return undefined
+    if (Object.values(commandsFor(order, cook)).includes(command)) return undefined
     const [, verb] = SHARED_GIT.exec(command) ?? []
     if (verb) return `git ${verb} reaches past your copy into the person's repository. Megacook saves your work by itself.`
     if (/(?:^|[\s;&|(])gh\s/.test(command)) return 'Cooks do not touch GitHub.'
@@ -761,10 +762,15 @@ function resolve(folder: string, path: string): string {
   return `/${parts.join('/')}`
 }
 
-/** Whether the person said yes to this very command when they read the ticket. */
+/** What cooks put behind a check to see how it ended, such as `&& echo PASS` or `; echo "exit: $?"`. */
+const SAYS_SO = /^ *(?:&&|;) *echo (["']?)[\w .:=-]*(?:\$\?)?\1 *$/
+
+/** Whether the person said yes to this very command when they read the ticket. A word on how it ended may follow it. */
 export async function isAgreed($: Engine, agentId: string, command: unknown): Promise<boolean> {
   const found = await cookOf($, agentId)
-  return found !== undefined && (await readAgreed($)) === found.order.id && commandsOf(found.order).includes(String(command))
+  if (!found || (await readAgreed($)) !== found.order.id) return false
+  const words = String(command)
+  return Object.values(commandsFor(found.order, found.cook)).some(agreed => agreed !== undefined && (words === agreed || (words.startsWith(agreed) && SAYS_SO.test(words.slice(agreed.length)))))
 }
 
 // ------------------------------------------------------------------- the clock
@@ -855,9 +861,10 @@ async function keep($: Engine, at: At, { isForced = false }: { isForced?: boolea
   if (!cook.changed.length) throw new Error(`${cook.name} has changed nothing that is not in your project already.`)
 
   // A person may overrule a taste test they have read the end of, and only for the work it was about.
-  if (order.taste && !(isForced && cook.tasted?.tree === work.tree)) {
+  const { taste } = commandsFor(order, cook)
+  if (taste && !(isForced && cook.tasted?.tree === work.tree)) {
     await prepare($, at)
-    const ran = await onStove(() => runInCopy($, at, order.taste!, { timeoutMs: TASTE_MS }))
+    const ran = await onStove(() => runInCopy($, at, taste, { timeoutMs: TASTE_MS }))
     if (ran.exitCode !== 0) {
       await editCook($, at, one => ({ ...one, tasted: { tree: work.tree, text: outputOf(ran, 20) } }))
       throw new Error(`${cook.name}'s work failed the taste test, so it was not kept. Nothing in your project has changed.`)
