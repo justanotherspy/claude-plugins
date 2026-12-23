@@ -1,0 +1,40 @@
+{
+  "name": "megacook",
+  "version": "0.1.0",
+  "description": "Cook something big with several Claude agents at once. Say what you want, read the ticket, and watch a wall with the newest picture of what every agent has made. Each works in its own copy of your project under a spending cap, and only what you keep lands. Start with /megacook.",
+  "author": {
+    "name": "justanotherspy",
+    "url": "https://github.com/justanotherspy"
+  },
+  "homepage": "https://github.com/justanotherspy/claude-plugins/tree/main/plugins/megacook",
+  "repository": "https://github.com/justanotherspy/claude-plugins",
+  "license": "MIT",
+  "keywords": ["mod", "agents", "subagents", "parallel", "worktrees", "swarm", "vibe-coding", "claude-code"],
+  "engines": { "claude-code": ">=2.1.347" },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "cap": {
+      "type": "number",
+      "title": "Heat cap",
+      "description": "What all the cooks of one order may cost together, in dollars at API prices. You can change it on every ticket.",
+      "default": 10,
+      "min": 0.5,
+      "max": 500
+    },
+    "at_once": {
+      "type": "number",
+      "title": "Stoves",
+      "description": "How many cooks work at the same time. More is faster, and harder on your computer.",
+      "default": 3,
+      "min": 1,
+      "max": 5
+    },
+    "model": {
+      "type": "string",
+      "title": "The cooks' model",
+      "description": "The model that does the cooking.",
+      "options": ["same as this session", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2"],
+      "default": "same as this session"
+    }
+  }
+}
