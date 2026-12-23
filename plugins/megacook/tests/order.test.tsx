@@ -3,7 +3,7 @@
 import { describe, expect, test, type Engine } from 'claude-code/testing'
 
 import { whereTo } from '../lib/keys.ts'
-import { agentOf, begin, COOK, cook, cooking, fill, hang, kitchen, PLATE, say, shown, STATIONS, step, SURFACES, TAKES, type } from './steps.ts'
+import { agentOf, begin, COOK, cook, cooking, fill, hang, kitchen, PLATE, requests, say, shown, STATIONS, step, SURFACES, TAKES, type } from './steps.ts'
 import { BAND, PANE, PNG, ROOT, world, type World } from './world.ts'
 
 describe('an order of takes', () => {
@@ -226,26 +226,21 @@ describe('the heat', () => {
   test('no request goes out once the cap is reached, and turning it up sends the cooks back', async ($, on) => {
     const it = world(on)
     kitchen(it)
-    let requests = 0
-    on('turn.step', async function* (_, e) {
-      requests++
-      yield { kind: 'text', index: 0, text: 'on it' } as never
-      return { turnId: e.turnId, index: e.index, answer: 'on it', toolUses: [], stopReason: 'end_turn', usage: null } as never
-    })
+    const out = requests(on)
     const ui = await cooking($, it)
     const id = agentOf(it, 'Basil')
     expect((await step($, id)).answer).toBe('on it')
     Object.assign(it.agent(id), { cost: { usd: 10.2 } })
     expect((await step($, id)).answer).toContain('the heat cap of $10.00 was reached')
     expect((await step($, agentOf(it, 'Miso'))).answer).toContain('Nothing was done in this turn')
-    expect(requests).toBe(1)
+    expect(out).toEqual([id])
     await cook($, it, 'Basil', {}, { usd: 10.2, says: 'stopped' })
     await cook($, it, 'Miso', {}, { usd: 0 })
     expect(await shown(ui)).toContain('2 out of heat')
     // The main conversation is not a cook, and goes on.
     const stream = $.turn.step({ turnId: 'm', index: 0, model: 'claude', messageCount: 1 })
     while (!(await stream.next()).done);
-    expect(requests).toBe(2)
+    expect(out).toEqual([id, 'main'])
 
     await ui.press({ key: 'heat' })
     await it.pass(3)

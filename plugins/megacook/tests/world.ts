@@ -35,8 +35,8 @@ export type World = {
   files: Map<string, string>
   /** Links, and where they lead. */
   links: Map<string, string>
-  /** What the ticket's commands do, by their words. */
-  commands: Record<string, (at: { cwd: string; env: Record<string, string> }) => Answer | void>
+  /** What the ticket's commands do, by their words. One that answers later is still running until then. */
+  commands: Record<string, (at: { cwd: string; env: Record<string, string> }) => Answer | void | Promise<Answer | void>>
   /** Every command that is not git's. */
   ran: Ran[]
   git: { isRepo: boolean; version: string; ignores: string[]; loose: string; refs: Map<string, string>; worktrees: Map<string, string> }
@@ -50,6 +50,10 @@ export type World = {
   taken: string[]
   /** No agent hears what is sent to it any more. */
   isDeaf: boolean
+  /** The engine gives no list of agents. */
+  isLost: boolean
+  /** Holds back the start of an agent for as long as it takes. */
+  hold: Promise<void> | undefined
   isPlaced: boolean
   isOpen: boolean
   /** How the panel was opened, each time. */
@@ -76,7 +80,7 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
     links: new Map(), commands: {}, ran: [],
     git: { isRepo: true, version: 'git version 2.51.0', ignores: [], loose: '0 0', refs: new Map(), worktrees: new Map() },
     agents: [], spawned: [], sent: [], stopped: [], registered: [], settings: {}, taken: [],
-    isDeaf: false, isPlaced: true, isOpen: false, opened: [], focused: [], notes: [], toasts: [], prompts: [],
+    isDeaf: false, isLost: false, hold: undefined, isPlaced: true, isOpen: false, opened: [], focused: [], notes: [], toasts: [], prompts: [],
     pass: async seconds => {
       for (let second = 0; second < seconds; second++) await clock.advance(1000)
     },
@@ -126,8 +130,9 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
   // ------------------------------------------------------------------ agents
 
   on('agent.limits', () => ({ value: { isBackgroundEnabled: true } as never }))
-  on('agent.list', () => ({ value: it.agents }))
-  on('agent.spawn', (_, e) => {
+  on('agent.list', () => (it.isLost ? { deny: 'agent.list failed' } : { value: it.agents }) as never)
+  on('agent.spawn', async (_, e) => {
+    await it.hold
     const agentId = `agent-${it.agents.length + 1}`
     const { subagent_type: type, cwd = '' } = e as unknown as { subagent_type: string; cwd?: string }
     it.agents.push({ id: agentId, type, label: e.description, description: e.description, taskStatus: 'running', cost: { usd: 0 }, cwd } as unknown as AgentInfo)
@@ -313,7 +318,7 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
     }
   }
 
-  on('process.run', (_, e) => {
+  on('process.run', async (_, e) => {
     const argv = [...e.argv]
     const { cwd = ROOT, env = {}, stdin, sandbox = false } = (e.init ?? {}) as { cwd?: string; env?: Record<string, string>; stdin?: string; sandbox?: boolean }
     const whole = (answer: Answer | void) => ({ value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...answer } })
@@ -323,7 +328,7 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
     if (argv[0] === 'sh' && argv[2]?.includes('xargs')) return whole({ stdout: it.git.loose })
     if (argv[0] === 'sh' && argv.length > 3) return whole()
     it.ran.push({ argv, cwd, env, sandbox })
-    return whole(argv[0] === 'sh' ? it.commands[argv[2]!]?.({ cwd, env }) : undefined)
+    return whole(argv[0] === 'sh' ? await it.commands[argv[2]!]?.({ cwd, env }) : undefined)
   })
   return it
 }

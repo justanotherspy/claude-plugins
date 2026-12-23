@@ -1014,7 +1014,12 @@ async function readBills($: Engine): Promise<void> {
 export function watch($: Engine): void {
   if (isPolling) return
   isPolling = true
-  const look = async (): Promise<void> => {
+  later($, () => look($))
+}
+
+async function look($: Engine): Promise<void> {
+  let isMore = true
+  try {
     const isShown = await isPanelOpen($)
     if (isShown !== (await readIsOpen($))) await editIsOpen($, () => isShown)
     const at = await $.clock.now()
@@ -1022,10 +1027,12 @@ export function watch($: Engine): void {
     await readBills($)
     await findMissing($)
     const order = await readOrder($)
-    if (order?.stage === 'cooking' && order.cooks.some(isOut)) later($, look, POLL_MS)
-    else isPolling = false
+    isMore = order?.stage === 'cooking' && order.cooks.some(isOut)
+  } catch {
+    // The next look may go better, and what a cook costs is also read before each of its requests.
   }
-  later($, () => look().catch(error => ((isPolling = false), Promise.reject(error))))
+  if (isMore) later($, () => look($), POLL_MS)
+  else isPolling = false
 }
 
 /** A cook whose agent is over, and whose last word never came, is not cooking. */

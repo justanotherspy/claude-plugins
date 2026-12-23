@@ -1,6 +1,6 @@
 /** What a person, Claude and the cooks do in the tests, on the pretend computer of `world.ts`. */
 
-import type { CommandRunInput } from 'claude-code'
+import type { CommandRunInput, On } from 'claude-code'
 import { expect, type Engine } from 'claude-code/testing'
 
 import { PANE, PNG, ROOT, type World } from './world.ts'
@@ -51,6 +51,14 @@ export const STATIONS = {
   ],
 }
 
+/** So many cooks, each with a folder of its own. */
+export const parts = (many: number, more: Record<string, unknown> = {}) => ({
+  title: 'A game',
+  kind: 'stations',
+  cooks: Array.from({ length: many }, (_, index) => ({ dish: `part ${index}`, brief: `Make part ${index}.`, files: [`src/${index}`] })),
+  ...more,
+})
+
 export async function hang($: Engine, ticket: Record<string, unknown> = TAKES): Promise<string> {
   const { result } = (await $.tool.call({ tool: 'mcp__megacook__ticket', ...ticket })) as { result?: unknown }
   return String(result)
@@ -80,6 +88,38 @@ export async function step($: Engine, agentId: string): Promise<{ answer: string
   let next = await stream.next()
   while (!next.done) next = await stream.next()
   return next.value as { answer: string }
+}
+
+/** The requests that really go out, by the agent that makes them. */
+export function requests(on: On): string[] {
+  const out: string[] = []
+  on('turn.step', async function* (_, e) {
+    out.push(e.agentId ?? 'main')
+    yield { kind: 'text', index: 0, text: 'on it' } as never
+    return { turnId: e.turnId, index: e.index, answer: 'on it', toolUses: [], stopReason: 'end_turn', usage: null } as never
+  })
+  return out
+}
+
+/** Something that takes until it is let go. */
+export function gate(): { open: () => void; wait: Promise<void> } {
+  let open!: () => void
+  const wait = new Promise<void>(resolve => (open = resolve))
+  return { open, wait }
+}
+
+/** The kept values as the engine holds them, so a test can put back what stood there, as a rewind does. */
+export function memory(on: On): { get: (key: string) => unknown; put: (key: string, value: unknown) => void } {
+  const all = new Map<string, { value: unknown; version: number }>()
+  const now = (key: string) => all.get(key) ?? { value: undefined, version: 0 }
+  on('state.get', { plugin: 'megacook' }, (_, e) => ({ value: now(e.key) }) as never)
+  on('state.set', { plugin: 'megacook' }, (_, e) => {
+    const { version } = now(e.key)
+    if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isSet: false, version } } as never
+    all.set(e.key, { value: e.value, version: version + 1 })
+    return { value: { isSet: true, version: version + 1 } } as never
+  })
+  return { get: key => now(key).value, put: (key, value) => void all.set(key, { value, version: now(key).version + 1 }) }
 }
 
 /** The show and taste commands of the ticket: a picture, and a test that passes. */
