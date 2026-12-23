@@ -189,7 +189,7 @@ async function askClaude($: Engine, act: string, text: string): Promise<void> {
  * `act` names what they pressed or typed, so the turn counts as theirs.
  */
 export async function takeOrder($: Engine, words: string, act: string): Promise<void> {
-  if (isOpen(await readOrder($))) throw new Error('An order is still open. Close the kitchen first, or send a cook back to work with what you want.')
+  if (isOpen(await readOrder($))) throw new Error('An order is still open. Close it first (/megacook close), or send a cook back to work with what you want.')
   await askClaude($, act, `Cook this with Megacook: ${words.trim()}\n\n(Load the megacook:taking-orders skill, look at the project, and hang a ticket with the mcp__megacook__ticket tool. Do not build any of it yourself. The cooks start when I say so on the ticket.)`)
 }
 
@@ -204,7 +204,7 @@ export async function sendBack($: Engine, words: string, act: string): Promise<v
 export async function hangTicket($: Engine, input: Record<string, unknown>): Promise<string> {
   const open = await readOrder($)
   if (isOpen(open)) {
-    return `An order is still open, so this ticket was not hung:\n${describe(open)}\nTo have a cook change something, the person types it on that cook's page (/megacook) or as "/megacook tell ${open.cooks[0]!.name} <what to change>". For something new, they close the order on the wall first.`
+    return `An order is still open, so this ticket was not hung:\n${describe(open)}\nTo have a cook change something, the person types it on that cook's page (/megacook) or as "/megacook tell ${open.cooks[0]!.name} <what to change>". For something new, they close the order first, on the wall or with /megacook close.`
   }
   const { ticket, problems } = readTicket(input)
   if (!ticket) return `The ticket was not hung. Fix this and call the tool again:\n${problems.map(problem => `- ${problem}`).join('\n')}`
@@ -955,6 +955,18 @@ export async function reopen($: Engine): Promise<void> {
 
 export async function tearUp($: Engine): Promise<void> {
   await editOrder($, order => (order?.stage === 'ticket' ? null : order))
+}
+
+/** What `/megacook close` does, and what it says. */
+export async function shutKitchen($: Engine): Promise<string> {
+  const order = await readOrder($)
+  if (!order || order.stage === 'done') return 'No order is open.'
+  if (order.stage === 'ticket') {
+    await tearUp($)
+    return 'The ticket is torn up. Nothing had started.'
+  }
+  await closeOrder($)
+  return 'The kitchen is closed. The copies stay until you clean up with /megacook clean.'
 }
 
 export async function loadLeftovers($: Engine): Promise<void> {

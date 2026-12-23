@@ -10,7 +10,7 @@ import type { Register } from 'claude-code'
 
 import { COOK_PROMPT, describe, readCap, TICKET_SCHEMA, ticketText } from '../lib/ticket.ts'
 import {
-  askIsOver, brake, changeCap, cleanUp, COOK, explain, guard, hangTicket, isAgreed, isPanelOpen, later, leave, letThemCook, loadLeftovers, noteAsk, noteDoing, PANE, readTending, refreshSave, settings, settleIn, show, start, stopAll,
+  askIsOver, brake, changeCap, cleanUp, COOK, explain, guard, hangTicket, isAgreed, isPanelOpen, later, leave, letThemCook, loadLeftovers, noteAsk, noteDoing, PANE, readTending, refreshSave, settings, settleIn, show, shutKitchen, start, stopAll,
   takeOrder, takePlate, turnOver,
 } from './kitchen.ts'
 import { editIsOpen, readBusy, readLeftovers, readNotice, readOrder, type Engine } from './state.ts'
@@ -25,10 +25,11 @@ const HELP = `/megacook <what to build>  Claude writes a ticket for it, and you 
 /megacook stop             stop every cook, or the one you name
 /megacook cap <dollars>    change what this order may cost
 /megacook status           the order, as text
+/megacook close            close the order, or tear up the ticket
 /megacook clean            delete the copies an order left behind`
 
 const SUMMARY = 'Cook something big: several agents at once, a wall of what they made, and a spending cap'
-const HINT = '[<what to build> | go | tell <cook> <what> | keep <cook> | cap <dollars> | stop | status | clean]'
+const HINT = '[<what to build> | go | tell <cook> <what> | keep <cook> | cap <dollars> | stop | close | status | clean]'
 
 const TICKET = 'mcp__megacook__ticket'
 const PLATE = 'mcp__megacook__plate'
@@ -128,6 +129,8 @@ export const register: Register = (on, options) => {
         case 'stop':
           await stopAll($)
           return { text: 'Every cook is stopped. Their copies are as they left them.' }
+        case 'close':
+          return { text: await shutKitchen($) }
         case 'status':
           return { text: await inWords($) }
         case 'clean': {

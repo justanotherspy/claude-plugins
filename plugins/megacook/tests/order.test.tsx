@@ -414,6 +414,9 @@ describe('the boss', () => {
     it.isPlaced = false
     await begin($)
     await hang($)
+    expect(((await type($, 'close')) as { text?: string }).text).toContain('torn up')
+    expect(((await type($, 'close')) as { text?: string }).text).toContain('No order is open')
+    await hang($)
     // While the ticket is up nobody is at work, so this is an order like any other.
     await type($, 'keep basil simple')
     await it.pass(2)
@@ -445,6 +448,11 @@ describe('the boss', () => {
     // Words that name no cook are an order, and one is open.
     expect(await say('keep the shop simple')).toContain('An order is still open')
     expect(it.prompts.length).toBe(1)
+    const out = [agentOf(it, 'Miso'), agentOf(it, 'Pepper')]
+    expect(await say('close')).toContain('The kitchen is closed')
+    expect(it.stopped).toEqual(expect.arrayContaining(out))
+    await say('a shop that is simple')
+    expect(it.prompts.length).toBe(2)
   })
 
   test('a kept version that is worked on and kept again comes out whole', async ($, on) => {
