@@ -182,8 +182,9 @@ async function photograph(run: Run, place: Place): Promise<string[]> {
   const empty: string[] = []
   const init = onOurs(place, { timeoutMs: 300_000 })
   const around = () => [...known, ...empty].map(path => `:(exclude,top,literal)${path}`)
-  // What git tracks belongs, also in a folder that is left out below.
-  await git(run, place, ['add', '--sparse', '-u', '--', ':/', ...around()], init)
+  // What git tracks belongs, also in a folder that is left out below. Without a path that is all of it, and an
+  // index that holds nothing is fine; the newest git calls `:/` an error there.
+  await git(run, place, ['add', '--sparse', '-u', ...(known.length ? ['--', ':/', ...around()] : [])], init)
   for (;;) {
     const added = await tryGit(run, place, ['add', '--sparse', '-A', '--', ':/', ...LEAVE_OUT, ...around()], init)
     if (added.exitCode === 0) break
