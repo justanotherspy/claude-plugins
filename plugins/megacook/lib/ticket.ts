@@ -19,7 +19,7 @@ export const STANDING: Record<CookStatus, string> = {
   cooking: 'cooking',
   plated: 'plated',
   stopped: 'stopped',
-  cold: 'heat is off',
+  cold: 'out of heat',
   kept: 'kept',
   fired: 'fired',
   failed: 'failed',
@@ -232,7 +232,7 @@ How you work:
 When you are done, say in at most five short sentences what you made, how you know that it works, and what is still wrong or missing. Say it plainly when something does not work.`
 
 /** What a cook is told when it starts. */
-export function briefFor(order: Order, cook: Cook): string {
+export function briefFor(order: Order, cook: Cook, folder: string): string {
   const others = order.cooks.filter(({ id }) => id !== cook.id)
   const parts = [
     `You are ${cook.name}. The order: ${order.title}.`,
@@ -240,6 +240,7 @@ export function briefFor(order: Order, cook: Cook): string {
       ? `${count(order.cooks.length, 'cook makes', 'cooks make')} the same thing, each in its own way, and the person keeps one. Yours: ${cook.dish}.`
       : `Each cook makes one part of it, and all the parts are put together. Yours: ${cook.dish}.`,
     cook.brief,
+    `Your copy of the project, and the folder you are in: ${folder}`,
     cook.counts && `Exact counts: ${cook.counts}`,
     order.look && `The look: ${order.look}`,
     order.firstBite && `First bite: ${order.firstBite}`,

@@ -3,6 +3,7 @@
 import type { CommandRunInput } from 'claude-code'
 import { describe, expect, test, type Engine } from 'claude-code/testing'
 
+import { whereTo } from '../lib/keys.ts'
 import { BAND, PANE, PNG, ROOT, world, type World } from './world.ts'
 
 const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
@@ -179,6 +180,22 @@ describe('an order of takes', () => {
     await it.pass(2)
     expect(it.files.get(`${ROOT}/index.html`)).toBe('loud\n')
   })
+
+  test('one that starts after another was kept does not start from the kept one', async ($, on) => {
+    const it = world(on)
+    kitchen(it)
+    await cooking($, it, { ...TAKES, cooks: ['calm', 'loud', 'plain', 'late'].map(dish => ({ dish, brief: dish })) })
+    // There are three stoves, so the fourth waits.
+    await type($, 'stop saffron')
+    await it.pass(2)
+    await cook($, it, 'Basil', { 'index.html': 'calm\n' })
+    await type($, 'keep basil')
+    await it.pass(3)
+    expect(it.files.get(`${ROOT}/index.html`)).toBe('calm\n')
+    await type($, 'tell saffron start now')
+    await it.pass(3)
+    expect(it.files.get(`${it.copy('Saffron')}/index.html`)).toBe('hello\n')
+  })
 })
 
 /** Hangs a ticket, says go, and gives the wall. */
@@ -225,10 +242,12 @@ describe('an order of stations', () => {
     expect(it.sent.at(-1)!.text).toContain('src/car.js')
     // It says it is done and is not.
     await cook($, it, 'Basil', {})
+    expect(await shown(ui)).toContain("Basil left git's conflict markers in src/car.js")
     await ui.press({ key: 'keep' })
     await it.pass(2)
     expect(await shown(ui)).toContain("still have git's conflict markers")
     await cook($, it, 'Basil', { 'src/car.js': 'mine(); fast()\n' })
+    expect(await shown(ui)).toContain('Basil settled it.')
     await ui.press({ key: 'keep' })
     await it.pass(2)
     expect(it.files.get(`${ROOT}/src/car.js`)).toBe('mine(); fast()\n')
@@ -268,7 +287,7 @@ describe('the heat', () => {
     expect(requests).toBe(1)
     await cook($, it, 'Basil', {}, { usd: 10.2, says: 'stopped' })
     await cook($, it, 'Miso', {}, { usd: 0 })
-    expect(await shown(ui)).toContain('2 heat is off')
+    expect(await shown(ui)).toContain('2 out of heat')
     // The main conversation is not a cook, and goes on.
     const stream = $.turn.step({ turnId: 'm', index: 0, model: 'claude', messageCount: 1 })
     while (!(await stream.next()).done);
@@ -278,7 +297,7 @@ describe('the heat', () => {
     await it.pass(3)
     expect(it.sent.map(({ text }) => text)).toEqual(['The heat is back on. Go on where you were.', 'The heat is back on. Go on where you were.'])
     expect((await step($, id)).answer).toBe('on it')
-    expect(await shown(ui)).toContain('of $21.00')
+    expect(await shown(ui)).toContain('of $20.20')
   })
 
   test('the cap on the ticket is the one that counts, and a bad one starts nobody', async ($, on) => {
@@ -297,6 +316,23 @@ describe('the heat', () => {
     await it.pass(3)
     expect(it.spawned.length).toBe(3)
     expect(await shown(ui)).toContain('$0.00 of $4.00')
+  })
+
+  test('the cap can be typed while they cook, up and down', async ($, on) => {
+    const it = world(on)
+    const ui = await cooking($, it)
+    const id = agentOf(it, 'Basil')
+    Object.assign(it.agent(id), { cost: { usd: 2 } })
+    expect(((await type($, 'cap 1.50')) as { text: string }).text).toContain('Every cook stops at its next step.')
+    expect((await step($, id)).answer).toContain('the heat cap of $1.50 was reached')
+    await cook($, it, 'Basil', {}, { usd: 2, says: 'stopped' })
+    // As much again as it has cost, and not the ten dollars of a new order.
+    expect(await shown(ui)).toContain('Turn the heat up to $4.00')
+    await type($, 'cap $3')
+    await it.pass(3)
+    expect(await shown(ui)).toContain('$2.00 of $3.00')
+    expect(it.sent.at(-1)!.text).toContain('The heat is back on.')
+    expect(((await type($, 'cap 9000')) as { text: string }).text).toContain('has to be a number of dollars')
   })
 
   test('only as many cooks work as there are stoves, and the next takes the place of one that is done', async ($, on) => {
@@ -518,6 +554,23 @@ describe('what a cook may do', () => {
     expect(String(bad.result)).toContain('is not a PNG picture')
   })
 
+  test('a browser that ends well and takes no picture has failed, and its grumbling is no news once it has', async ($, on) => {
+    const it = world(on)
+    const show = 'browse "$PLATE"'
+    const ui = await cooking($, it, { ...TAKES, show })
+    const id = agentOf(it, 'Basil')
+    it.commands[show] = () => ({ stderr: 'dbus: page load failed' })
+    const plate = async () => String(((await $.tool.call({ tool: PLATE, agentId: id } as never)) as { result?: unknown }).result)
+    const bad = await plate()
+    for (const words of ['did not work', 'page load failed', 'made no picture']) expect(bad).toContain(words)
+    await it.pass(2)
+    expect(await shown(ui)).toContain('The show command made no picture.')
+    it.commands[show] = ({ env }) => (it.files.set(env.PLATE!, PNG), { stdout: '60 frames a second', stderr: 'dbus: no bus' })
+    const good = await plate()
+    expect(good).toContain('60 frames a second')
+    expect(good).not.toContain('dbus')
+  })
+
   test('only the commands on the ticket run without a question', async ($, on) => {
     const it = world(on)
     kitchen(it)
@@ -707,5 +760,22 @@ describe('the band and the words', () => {
     await hang($)
     const { text } = (await type($)) as { text?: string }
     for (const words of ['A racing page', 'Basil: calm (3 cars)', '- to show it: shoot', '- before it lands: check', 'Heat cap: $10.00', '/megacook go']) expect(text).toContain(words)
+  })
+})
+
+describe('the keyboard', () => {
+  const wall = (keys: string[], page = 'wall') => ({ page, keys, first: 'open-basil', after: { shut: 'clean' }, safe: 'close' })
+  const before = wall(['open-basil', 'stop', 'shut', 'close'])
+
+  test('goes to what a page is about when it opens, and is left alone after that', async () => {
+    expect(whereTo(undefined, before, '')).toBe('open-basil')
+    expect(whereTo(wall(['back'], 'cook'), before, 'back')).toBe('open-basil')
+    expect(whereTo(before, before, 'shut')).toBe(undefined)
+  })
+
+  test('stays on its button when another comes before it, and never slides to the next one', async () => {
+    expect(whereTo(before, wall(['open-basil', 'heat', 'stop', 'shut', 'close']), 'stop')).toBe('stop')
+    expect(whereTo(before, wall(['open-basil', 'shut', 'close']), 'stop')).toBe('close')
+    expect(whereTo(before, wall(['open-basil', 'clean', 'reopen', 'close']), 'shut')).toBe('clean')
   })
 })

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import {
-  addMess, catchUp, changes, findRepo, gitTrouble, land, leftovers, makeCopy, makeRepo, messAfter, placeOf, readVersion, saveTrouble, snap, sweep, treeOf, unsettled, without,
+  addMess, catchUp, changes, findRepo, gitTrouble, land, leftovers, makeCopy, makeRepo, messAfter, placeOf, readVersion, saveTrouble, snap, snapAt, sweep, treeOf, unsettled, without,
   type Place, type Run,
 } from '../lib/git.ts'
 import type { Mess, Repo, Snap } from '../types'
@@ -89,6 +89,7 @@ test('a save point holds the folder as it is and touches nothing of the personâ€
   expect(git('log', '-1', '--format=%an %ae', save.commit).trim()).toBe('megacook megacook@localhost')
   // The same files make the same save point.
   expect(await saveHome(save)).toEqual(save)
+  expect(await snapAt(run, repo, save.commit)).toEqual(save)
 })
 
 test('sees a change of the same length, made in the second in which git last looked', async () => {

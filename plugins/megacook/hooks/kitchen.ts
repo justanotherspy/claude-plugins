@@ -9,11 +9,11 @@
 
 import { MOST_BYTES, readPicture } from '../lib/plate.ts'
 import {
-  addMess, catchUp, changes, findRepo, gitTrouble, land, leftovers, makeCopy, makeRepo, messAfter, placeOf, saveTrouble, snap, sweep, treeOf, unsettled, without,
+  addMess, catchUp, changes, findRepo, gitTrouble, land, leftovers, makeCopy, makeRepo, messAfter, placeOf, saveTrouble, snap, snapAt, sweep, treeOf, unsettled, without,
   type Ran, type Run,
 } from '../lib/git.ts'
 import {
-  briefFor, clip, commandsOf, count, covers, describe, HIGHEST_CAP, isHeatOff, isIn, isOut, LAST_CALL, mergeNote, money, newOrder, plain, readTicket, spent, tail,
+  briefFor, clip, commandsOf, count, covers, describe, HIGHEST_CAP, isHeatOff, isIn, isOut, LAST_CALL, mergeNote, money, newOrder, plain, readCap, readTicket, spent, tail,
 } from '../lib/ticket.ts'
 import type { Cook, MegacookPage, Mess, Order, Plate, Snap } from '../types'
 import {
@@ -44,6 +44,8 @@ const written = new Map<string, Set<string>>()
 const pictures = new Map<string, string>()
 const braked = new Set<string>()
 const missed = new Map<string, number>()
+/** Cooks that settle a conflict with the project because the person wanted to keep their work. */
+const settling = new Set<string>()
 const doing: string[] = []
 const labels = new Map<string, string>()
 let isPolling = false
@@ -213,6 +215,7 @@ export async function hangTicket($: Engine, input: Record<string, unknown>): Pro
   await editOrder($, () => ({ ...newOrder(ticket, { id, cap: settings.cap }), ...(repo ? { repo } : { isNew: true }) }))
   await editPlates($, () => ({}))
   await editAgreed($, () => null)
+  await hush($)
   const isShown = await show($)
   return `The ticket is up${isShown ? ' on the wall' : ''}. Nothing has started: the person reads it, and ${isShown ? 'presses "Let them cook" or types /megacook go' : 'types /megacook go'}. Tell them in one line that it is up, and stop there. Do not make any of it yourself.${ticket.show ? '' : ' It has no show command, so the wall can show no pictures of the work.'}`
 }
@@ -265,17 +268,32 @@ export async function setCap($: Engine, cap: number): Promise<void> {
   await fillStoves($)
 }
 
-/** The cap after one more helping of heat. */
-export const nextCap = (order: Order): number => Math.min(HIGHEST_CAP, Math.max(order.cap, Math.ceil(spent(order))) + settings.cap)
+/** The cap after one more helping of heat: as much again, and never more than a new order gets. */
+export function nextCap(order: Order): number {
+  const now = Math.max(order.cap, spent(order))
+  return Math.min(HIGHEST_CAP, Math.ceil(Number(((now + Math.min(now, settings.cap)) * 100).toFixed(4))) / 100)
+}
 
-/** Raises the cap by what a new order gets, and sends back whoever the old one stopped. */
-export async function turnUp($: Engine): Promise<void> {
+/** Raises the cap, and sends back whoever the old one stopped. */
+export async function turnUp($: Engine, cap?: number): Promise<void> {
   await editOrder($, now => now && {
     ...now,
-    cap: nextCap(now),
+    cap: cap ?? nextCap(now),
     cooks: now.cooks.map(cook => (cook.status === 'cold' ? { ...omit(cook, 'note'), status: 'waiting', toSay: cook.toSay ?? 'The heat is back on. Go on where you were.' } : cook.status === 'waiting' ? omit(cook, 'note') : cook)),
   })
   await fillStoves($)
+}
+
+/** A cap in the person's own words, for the order that is up or open. Answers with what they read. */
+export async function changeCap($: Engine, words: string): Promise<string> {
+  const cap = readCap(words)
+  if (cap === undefined) return `The heat cap has to be a number of dollars, up to ${HIGHEST_CAP}.`
+  await readBills($)
+  const order = await readOrder($)
+  if (!order || order.stage === 'done') return 'No order is open. A new one gets its cap on the ticket.'
+  if (order.stage === 'ticket' || cap <= spent(order)) await setCap($, cap)
+  else await turnUp($, cap)
+  return `This order may cost ${money(cap)} now. It has cost ${money(spent(order))}.${cap <= spent(order) ? ' Every cook stops at its next step.' : ''}`
 }
 
 function omit<T extends object, K extends keyof T>(value: T, ...keys: K[]): T {
@@ -434,7 +452,13 @@ export async function takePlate($: Engine, at: At): Promise<{ plate: Plate; png?
         plate.text = [read.trouble, plate.text].filter(Boolean).join('\n')
       }
     }
-    if (ran && !plate.picture && !plate.text) plate.text = 'The show command made no picture and printed nothing.'
+    if (ran && !plate.picture && !plate.isBad && /\bPLATE\b/.test(order.show!)) {
+      plate.isBad = true
+      plate.text = [plate.text, 'The show command made no picture.'].filter(Boolean).join('\n')
+    }
+    // Once there is a picture, what a browser grumbles about on the way to it is of no use to anyone.
+    if (ran && plate.picture && !plate.isBad) plate.text = tail(ran.stdout, 12)
+    if (ran && !plate.picture && !plate.text) plate.text = 'The show command printed nothing.'
     if ((await readOrder($))?.id === at.orderId) await editPlates($, plates => ({ ...plates, [at.id]: plate }))
     return { plate, ...(png ? { png } : {}) }
   })
@@ -497,7 +521,7 @@ async function cookUp($: Engine, at: At): Promise<void> {
     let agentId = cook.agentId
     const isBack = agentId !== undefined && (await $.session.send({ to: { agentId }, text: words || 'Go on where you were.' }).catch(() => ({ isDelivered: false }))).isDelivered
     if (!isBack) {
-      const text = [briefFor(order, cook), cook.agentId ? 'Another cook worked on this before you, and its work is in your copy. Look at it first.' : '', words].filter(Boolean).join('\n\n')
+      const text = [briefFor(order, cook, folderOf({ order, cook })), cook.agentId ? 'Another cook worked on this before you, and its work is in your copy. Look at it first.' : '', words].filter(Boolean).join('\n\n')
       agentId = await hire($, text, `${cook.name}: ${cook.dish}`, folderOf({ order, cook }))
     }
     const isWanted = await isStill()
@@ -529,15 +553,18 @@ async function hire($: Engine, prompt: string, description: string, cwd: string)
 }
 
 async function cutCopy($: Engine, at: At): Promise<void> {
-  const save = await refreshSave($)
-  const { order } = (await seat($, at)) ?? {}
-  if (!order?.repo) return
+  let save = await refreshSave($)
+  const { order, cook } = (await seat($, at)) ?? {}
+  if (!order?.repo || !cook) return
   const { repo } = order
+  // A take that starts late starts from where the kept one did, not from what the kept one made.
+  const [first] = rivalOf(order, cook)?.landed ?? []
+  if (first) save = await inGit(() => snapAt(runner($), repo, first.from))
   const folder = `${repo.root}/.claude/worktrees`
   if (!(await $.fs.exists(`${folder}/.gitignore`))) await $.fs.write(`${folder}/.gitignore`, '*\n')
   const path = `${folder}/megacook-${order.id}-${at.id}`
   await inGit(() => makeCopy(runner($), repo, path, save.commit))
-  await editCook($, at, cook => ({ ...cook, path, base: save }))
+  await editCook($, at, one => ({ ...one, path, base: save }))
 }
 
 /** Ends a subagent's turn at once. */
@@ -646,6 +673,11 @@ export async function turnOver($: Engine, { agentId, answer, reason }: { agentId
       const { tree } = await saveCopy($, at)
       const plate = (await readPlates($))[at.id]
       if (!plate || plate.tree !== tree || plate.isBad) await takePlate($, at)
+      const now = (await seat($, at))?.cook
+      if (now?.status === 'plated' && settling.has(keyOf(at))) {
+        if (now.mustFix.length) await tell($, `${cook.name} left git's conflict markers in ${now.mustFix.join(', ')}. Send it back to settle them.`, true)
+        else if (settling.delete(keyOf(at))) await tell($, `${cook.name} settled it. Look at the result, and keep it if you still like it.`)
+      }
     } finally {
       await callOut($, at)
     }
@@ -814,6 +846,7 @@ async function keep($: Engine, at: At, { isForced = false }: { isForced?: boolea
   if (note) {
     const files = (await need($, at)).cook.mustFix.join(', ')
     await backToWork($, at, note)
+    settling.add(keyOf(at))
     throw new Error(`${before.name}'s work and the project disagree about ${files}. ${before.name} is settling that in its copy. Nothing in your project has changed.`)
   }
   const work = await saveCopy($, at)

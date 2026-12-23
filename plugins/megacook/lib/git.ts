@@ -154,6 +154,11 @@ async function keep(run: Run, dir: string, { tree, ref, message, parent }: { tre
   return { commit, tree }
 }
 
+/** A save point by its commit alone. */
+export async function snapAt(run: Run, { root }: Repo, commit: string): Promise<Snap> {
+  return { commit, tree: (await git(run, root, ['rev-parse', '--verify', `${commit}^{tree}`])).trim() }
+}
+
 // ------------------------------------------------------ what the commands left
 
 /** The entries that differ between two trees, as `mode id`, or `null` for no file. */

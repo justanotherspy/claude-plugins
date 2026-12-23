@@ -195,6 +195,7 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
     switch (verb) {
       case 'rev-parse':
         if (rest.includes('--git-path')) return { stdout: `${dir}/.git/index\n` }
+        if (rest.at(-1)!.endsWith('^{tree}')) return { stdout: `${commitOf(rest.at(-1)!.slice(0, -7)).tree}\n` }
         return it.git.isRepo ? { stdout: `${ROOT}/.git\n${ROOT}\n\n` } : { exitCode: 128, stderr: 'fatal: not a git repository (or any of the parent directories): .git' }
       case 'init':
         it.git.isRepo = true

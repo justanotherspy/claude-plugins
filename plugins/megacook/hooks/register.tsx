@@ -10,11 +10,11 @@ import type { Register } from 'claude-code'
 
 import { COOK_PROMPT, describe, readCap, TICKET_SCHEMA, ticketText } from '../lib/ticket.ts'
 import {
-  askIsOver, brake, cleanUp, COOK, explain, guard, hangTicket, isAgreed, isPanelOpen, later, leave, letThemCook, loadLeftovers, noteAsk, noteDoing, PANE, readTending, refreshSave, settings, settleIn, show, start, stopAll,
+  askIsOver, brake, changeCap, cleanUp, COOK, explain, guard, hangTicket, isAgreed, isPanelOpen, later, leave, letThemCook, loadLeftovers, noteAsk, noteDoing, PANE, readTending, refreshSave, settings, settleIn, show, start, stopAll,
   takeOrder, takePlate, turnOver,
 } from './kitchen.ts'
 import { editIsOpen, readBusy, readLeftovers, readNotice, readOrder, type Engine } from './state.ts'
-import { band, wall } from './wall.tsx'
+import { band, hold, wall } from './wall.tsx'
 
 const HELP = `/megacook <what to build>  Claude writes a ticket for it, and you say go
 /megacook                  open the wall
@@ -23,11 +23,12 @@ const HELP = `/megacook <what to build>  Claude writes a ticket for it, and you 
 /megacook keep <cook>      put its work in your project, or undo to take it back
 /megacook fire <cook>      let it go, or rehire it
 /megacook stop             stop every cook, or the one you name
+/megacook cap <dollars>    change what this order may cost
 /megacook status           the order, as text
 /megacook clean            delete the copies an order left behind`
 
 const SUMMARY = 'Cook something big: several agents at once, a wall of what they made, and a spending cap'
-const HINT = '[<what to build> | go | tell <cook> <what> | keep <cook> | stop | status | clean]'
+const HINT = '[<what to build> | go | tell <cook> <what> | keep <cook> | cap <dollars> | stop | status | clean]'
 
 const TICKET = 'mcp__megacook__ticket'
 const PLATE = 'mcp__megacook__plate'
@@ -143,6 +144,8 @@ export const register: Register = (on, options) => {
         await cleanUp($, orderId)
         return { text: `The copies and save points of ${orderId} are gone.` }
       }
+      const [, dollars] = /^cap\s+(\$?[\d.]+)$/i.exec(words) ?? []
+      if (dollars !== undefined) return { text: await changeCap($, dollars) }
       const tending = await readTending($, words)
       if (tending) {
         start($, tending.label, tending.job)
@@ -176,7 +179,7 @@ export const register: Register = (on, options) => {
     try {
       const { plate, png } = await takePlate($, { orderId: order.id, id: cook.id })
       const text = [
-        plate.isBad ? 'The show command failed. The person sees that on the wall, so fix it first.' : png ? 'This is on the wall now. Look at it the way the person will.' : 'This is on the wall now.',
+        plate.isBad ? 'The show command did not work. The person sees that on the wall, so fix it first.' : png ? 'This is on the wall now. Look at it the way the person will.' : 'This is on the wall now.',
         plate.text,
       ].filter(Boolean).join('\n\n')
       const image = png ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/png' as const, data: png } }] : []
@@ -241,6 +244,8 @@ export const register: Register = (on, options) => {
     if (e.id === PANE) later($, () => editIsOpen($, () => false))
     return closed
   })
+
+  on('ui.focus', { requestId: PANE }, (_, e, next) => (hold(e.element), next(e)))
 
   on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => wall($, e))
 

@@ -2,6 +2,7 @@
 
 import type { RenderInput } from 'claude-code'
 
+import { whereTo, type Aim } from '../lib/keys.ts'
 import { fit, MOST_BYTES } from '../lib/plate.ts'
 import {
   clip, commandsOf, count, duration, isHeatOff, isIn, isOut, LAST_CALL, money, plain, readCap, spent, spentBy, STANDING,
@@ -39,8 +40,10 @@ const entered = new Map<string, number>()
 const fieldKey = (name: string): string => (entered.has(name) ? `${name}-${entered.get(name)}` : name)
 
 function done(name: string): void {
+  const isHeld = held === fieldKey(name)
   typed.delete(name)
   entered.set(name, (entered.get(name) ?? 0) + 1)
+  if (isHeld) held = fieldKey(name)
 }
 
 /** A field whose words go somewhere on Enter. They come back when that fails. */
@@ -62,17 +65,39 @@ function field($: Engine, name: string, label: string, job: (words: string) => P
   }
 }
 
-let lastLead = ''
+// --------------------------------------------------------------- the keyboard
 
-/**
- * Hands the keyboard to what the page is about, once for each `reason`. It waits
- * for the page to be there: a terminal remembers the place of what has the
- * keyboard, and on the page before that place was another button's.
- */
-function leadTo($: Engine, key: string, reason: string): void {
-  if (lastLead === reason) return
-  lastLead = reason
+/** What has the keyboard, as the engine last said. */
+let held = ''
+let aimed: Aim | undefined
+
+export function hold(key: string | undefined): void {
+  if (key !== undefined) held = key
+}
+
+/** The keyboard goes to this once the page that has it is drawn. */
+function leadTo($: Engine, key: string): void {
   later($, () => $.ui.focus({ requestId: PANE, key }).catch(() => {}), 80)
+}
+
+function aim($: Engine, now: Aim): void {
+  const key = whereTo(aimed, now, held)
+  aimed = now
+  if (key !== undefined) leadTo($, key)
+}
+
+type Press = { key: string; label: string; hotkey?: string; variant?: 'primary' | 'secondary'; role?: 'dismiss'; onPress: () => unknown }
+
+const those = <T,>(list: (T | false | undefined)[]): T[] => list.filter((one): one is T => Boolean(one))
+
+function buttonRow({ Box, Button }: Ui, buttons: Press[]) {
+  return (
+    <Box columnGap={1} flexWrap="wrap">
+      {buttons.map(({ key, ...rest }) => (
+        <Button key={key} {...rest} />
+      ))}
+    </Box>
+  )
 }
 
 // ------------------------------------------------------------------ the panel
@@ -110,7 +135,7 @@ export async function wall($: Engine, e: RenderInput<'Pane'>) {
 
 function emptyPage($: Engine, { ui, news }: Shown) {
   const { Box, Button, Text } = ui
-  leadTo($, fieldKey('order'), 'empty')
+  aim($, { page: 'empty', keys: ['order'], first: fieldKey('order'), safe: 'close' })
   return (
     <Box flexDirection="column" gap={1}>
       <Text weight="bold" size="heading">What are we cooking?</Text>
@@ -169,7 +194,7 @@ function commandList({ ui }: Shown, order: Order) {
 function ticketPage($: Engine, shown: Shown, order: Order) {
   const { ui, news } = shown
   const { Box, Button, Input, Text } = ui
-  leadTo($, 'go', `ticket ${order.id}`)
+  aim($, { page: `ticket ${order.id}`, keys: ['go'], first: 'go', safe: 'go' })
   const about = [['Look', order.look], ['First bite', order.firstBite], ['Leaves out', order.leaveOut]].filter(([, words]) => words !== undefined)
   const light = async () => {
     const cap = readCap(typed.get('cap') ?? String(order.cap))
@@ -228,7 +253,7 @@ function ticketPage($: Engine, shown: Shown, order: Order) {
           if (cap === undefined) return tell($, 'The heat cap has to be a number of dollars, up to 500.', true)
           done('cap')
           await setCap($, cap)
-          leadAgain($, 'go')
+          leadTo($, 'go')
         }}
       />
       {news}
@@ -248,10 +273,6 @@ function ticketPage($: Engine, shown: Shown, order: Order) {
       />
     </Box>
   )
-}
-
-function leadAgain($: Engine, key: string): void {
-  later($, () => $.ui.focus({ requestId: PANE, key }).catch(() => {}), 80)
 }
 
 // -------------------------------------------------------------------- the wall
@@ -312,7 +333,22 @@ async function wallPage($: Engine, shown: Shown, order: Order) {
   const width = Math.floor((columns - (across - 1) * 2) / across)
   const isShort = isHeatOff(order) || order.cooks.some(cook => cook.status === 'cold' || (cook.status === 'waiting' && cook.note !== undefined))
   const ready = order.cooks.find(cook => cook.status === 'plated')
-  leadTo($, isAsking ? 'carry-on' : isShort && nextCap(order) > order.cap ? 'heat' : ready ? `open-${ready.id}` : 'close', `wall ${order.id} ${order.stage} ${isAsking}`)
+  const canHeat = !isClosed && nextCap(order) > order.cap && spent(order) / order.cap >= 0.6
+  const buttons: Press[] = those<Press>([
+    canHeat && { key: 'heat', hotkey: 'h', label: `Turn the heat up to ${money(nextCap(order))}`, variant: isShort ? 'primary' : 'secondary', onPress: () => start($, 'Turning the heat up', () => turnUp($)) },
+    out.length > 0 && { key: 'stop', hotkey: 'x', label: 'Stop everyone', onPress: () => start($, 'Stopping everyone', () => stopAll($)) },
+    !isClosed && { key: 'shut', label: 'Close the kitchen', onPress: () => start($, 'Closing the kitchen', () => closeOrder($)) },
+    isClosed && { key: 'clean', label: 'Clean up', variant: 'primary', onPress: () => openClean($) },
+    isClosed && { key: 'reopen', label: 'Open it again', onPress: () => reopen($) },
+    { key: 'close', label: 'Hide', role: 'dismiss', onPress: () => $.ui.close({ id: PANE }) },
+  ])
+  aim($, {
+    page: `wall ${order.id}`,
+    keys: [...(isAsking ? ['carry-on'] : []), ...order.cooks.map(({ id }) => `open-${id}`), ...buttons.map(({ key }) => key)],
+    first: isClosed ? 'clean' : isAsking ? 'carry-on' : canHeat && isShort ? 'heat' : ready ? `open-${ready.id}` : 'close',
+    after: { shut: 'clean' },
+    safe: 'close',
+  })
   return (
     <Box flexDirection="column" gap={1}>
       <Box flexDirection="column">
@@ -336,16 +372,7 @@ async function wallPage($: Engine, shown: Shown, order: Order) {
       </Box>
       {isClosed && <Text>The kitchen is closed. {kept.length ? `You kept ${names(kept)}.` : 'You kept nothing.'} The copies stay until you clean up.</Text>}
       {news}
-      <Box columnGap={1} flexWrap="wrap">
-        {!isClosed && nextCap(order) > order.cap && spent(order) / order.cap >= 0.6 && (
-          <Button key="heat" hotkey="h" label={`Turn the heat up to ${money(nextCap(order))}`} variant={isShort ? 'primary' : 'secondary'} onPress={() => start($, 'Turning the heat up', () => turnUp($))} />
-        )}
-        {out.length > 0 && <Button key="stop" hotkey="x" label="Stop everyone" onPress={() => start($, 'Stopping everyone', () => stopAll($))} />}
-        {!isClosed && <Button key="shut" label="Close the kitchen" onPress={() => start($, 'Closing the kitchen', () => closeOrder($))} />}
-        {isClosed && <Button key="clean" label="Clean up" variant="primary" onPress={() => openClean($)} />}
-        {isClosed && <Button key="reopen" label="Open it again" onPress={() => reopen($)} />}
-        <Button key="close" label="Hide" role="dismiss" onPress={() => $.ui.close({ id: PANE })} />
-      </Box>
+      {buttonRow(ui, buttons)}
       {isClosed && orderField($, ui)}
     </Box>
   )
@@ -414,7 +441,7 @@ function tile($: Engine, { ui, hasCards }: Shown, order: Order, cook: Cook, { wi
 
 async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
   const { ui, columns, rows, opensFiles, news } = shown
-  const { Box, Button, Image, Input, Link, Text } = ui
+  const { Box, Image, Input, Link, Text } = ui
   const at = { orderId: order.id, id: cook.id }
   const clock = await readNow($)
   const plates = await readPlates($)
@@ -430,7 +457,25 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
   const canHear = !isClosed && cook.status !== 'fired'
   const hasFailed = cook.tasted !== undefined && cook.tasted.tree === cook.work?.tree
   const act = (label: string, job: () => Promise<unknown>) => () => start($, label, job)
-  leadTo($, canLand ? (other ? 'swap' : 'keep') : 'back', `cook ${cook.id} ${cook.status}`)
+  const buttons: Press[] = those<Press>([
+    canLand && !other && { key: 'keep', hotkey: 'k', label: 'It cooked, keep it', variant: 'primary', onPress: act('Trying it, then putting it in your project', () => keepIt($, at)) },
+    canLand && !other && hasFailed && { key: 'force', label: 'Keep it anyway', onPress: act('Putting it in your project', () => keepIt($, at, { isForced: true })) },
+    canLand && other && { key: 'swap', label: `Take ${other.name}'s back`, variant: 'primary', onPress: act('Taking it out of your project', () => takeBack($, { orderId: order.id, id: other.id }, { isAll: true })) },
+    isIn(cook) && cook.status !== 'prepping' && { key: 'undo', hotkey: 'u', label: 'Take it back', onPress: act('Taking it out of your project', () => takeBack($, at)) },
+    cook.path !== undefined && cook.status !== 'prepping' && !isAsking && { key: 'look', hotkey: 'l', label: 'Look again', onPress: act(`Looking at what ${cook.name} has`, () => takePlate($, at)) },
+    canHear && isIdle && cook.path !== undefined && { key: 'overcooked', hotkey: 'o', label: 'Overcooked, simplify it', onPress: act(`Sending ${cook.name} back`, () => backToWork($, at, OVERCOOKED)) },
+    (isOut(cook) || cook.status === 'waiting') && { key: 'stop', hotkey: 'x', label: 'Stop', onPress: act(`Stopping ${cook.name}`, () => stopCook($, at, 'stopped')) },
+    cook.status !== 'fired' && !isIn(cook) && { key: 'fire', label: "You're fired", onPress: act(`Letting ${cook.name} go`, () => stopCook($, at, 'fired')) },
+    cook.status === 'fired' && !isClosed && { key: 'rehire', label: "No, you're rehired", variant: 'primary', onPress: act(`Getting ${cook.name} back`, () => backToWork($, at, REHIRED)) },
+    { key: 'back', hotkey: 'b', label: 'Back to the wall', onPress: () => go($, { at: 'wall' }) },
+  ])
+  aim($, {
+    page: `cook ${order.id} ${cook.id}`,
+    keys: [...(plate?.picture ? ['picture'] : []), ...buttons.map(({ key }) => key), ...(canHear ? [fieldKey(`work-${cook.id}`)] : [])],
+    first: canLand ? (other ? 'swap' : 'keep') : 'back',
+    after: { swap: 'keep' },
+    safe: 'back',
+  })
   return (
     <Box flexDirection="column" gap={1}>
       <Box flexDirection="column">
@@ -493,18 +538,7 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
       {canLand && other && <Text>{other.name}'s version is in your project now.</Text>}
       {news}
 
-      <Box columnGap={1} flexWrap="wrap">
-        {canLand && !other && <Button key="keep" hotkey="k" label="It cooked, keep it" variant="primary" onPress={act('Trying it, then putting it in your project', () => keepIt($, at))} />}
-        {canLand && !other && hasFailed && <Button key="force" label="Keep it anyway" onPress={act('Putting it in your project', () => keepIt($, at, { isForced: true }))} />}
-        {canLand && other && <Button key="swap" label={`Take ${other.name}'s back`} variant="primary" onPress={act('Taking it out of your project', () => takeBack($, { orderId: order.id, id: other.id }, { isAll: true }))} />}
-        {isIn(cook) && cook.status !== 'prepping' && <Button key="undo" hotkey="u" label="Take it back" onPress={act('Taking it out of your project', () => takeBack($, at))} />}
-        {cook.path !== undefined && cook.status !== 'prepping' && !isAsking && <Button key="look" hotkey="l" label="Look again" onPress={act(`Looking at what ${cook.name} has`, () => takePlate($, at))} />}
-        {canHear && isIdle && cook.path !== undefined && <Button key="overcooked" hotkey="o" label="Overcooked, simplify it" onPress={act(`Sending ${cook.name} back`, () => backToWork($, at, OVERCOOKED))} />}
-        {(isOut(cook) || cook.status === 'waiting') && <Button key="stop" hotkey="x" label="Stop" onPress={act(`Stopping ${cook.name}`, () => stopCook($, at, 'stopped'))} />}
-        {cook.status !== 'fired' && !isIn(cook) && <Button key="fire" label="You're fired" onPress={act(`Letting ${cook.name} go`, () => stopCook($, at, 'fired'))} />}
-        {cook.status === 'fired' && !isClosed && <Button key="rehire" label="No, you're rehired" variant="primary" onPress={act(`Getting ${cook.name} back`, () => backToWork($, at, REHIRED))} />}
-        <Button key="back" hotkey="b" label="Back to the wall" onPress={() => go($, { at: 'wall' })} />
-      </Box>
+      {buttonRow(ui, buttons)}
       {canHear && (
         <Input
           {...field($, `work-${cook.id}`, 'Passing it on', words => backToWork($, at, words))}
@@ -523,7 +557,7 @@ async function cleanPage($: Engine, { ui, news }: Shown, order: Order | null) {
   const { Box, Button, Text } = ui
   const left = await readLeftovers($)
   const loose = order ? order.cooks.filter(cook => cook.path !== undefined && cook.changed.length > 0 && cook.status !== 'kept') : []
-  leadTo($, 'back', 'clean')
+  aim($, { page: 'clean', keys: [...left.map(({ orderId }) => orderId), 'back'], first: 'back', safe: 'back' })
   return (
     <Box flexDirection="column" gap={1}>
       <Text weight="bold" size="heading">Clean up</Text>
