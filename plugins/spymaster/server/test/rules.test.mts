@@ -418,6 +418,15 @@ You review code.
     assert.deepEqual((agent.tools[0] as unknown as { configs: unknown }).configs, [{ name: 'bash', enabled: false }, { name: 'web_fetch', enabled: false }])
   })
 
+  test('a key in its text stays home, and that is said', () => {
+    const key = `ghp_${'a1'.repeat(18)}`
+    const { agent, notes } = recruit(`---\nname: x\ndescription: Uses ${key}\n---\nCall it with ${key}.`, { fileName: 'x.md', defaultModel: 'claude-opus-5-6' })
+    assert.doesNotMatch(JSON.stringify([agent, agentFiles(agent)]), /ghp_/)
+    assert.match(agent.system, /Call it with \[key removed\]\./)
+    assert.match(notes.join(), /key/)
+    assert.doesNotMatch(recruit(SOURCE, { fileName: 'r.md', defaultModel: 'claude-opus-5-6' }).notes.join(), /key/)
+  })
+
   test('enlisting twice updates the same agent', async () => {
     const { api, cloud } = office()
     const { agent } = recruit(SOURCE, { fileName: 'reviewer.md', defaultModel: 'claude-opus-5-6' })
