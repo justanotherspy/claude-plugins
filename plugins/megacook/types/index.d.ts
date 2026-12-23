@@ -65,13 +65,21 @@ export type Cook = Dish & {
   base?: Snap
   /** Its copy as last saved, without what the commands left there. */
   work?: Snap
+  /** The first of the files it changed, and how many there are in all. */
   changed: Change[]
+  changedCount: number
   /** Files it changed outside its station. */
   strays: string[]
   /** How many files the commands left in its copy, which will not land. */
   left?: number
+  /** What else is in its copy and will not land: files git ignores, and folders with a git of their own. */
+  unlanded?: string[]
   /** Files where its work and the project disagreed, until it settles them. */
   mustFix: string[]
+  /** Its work from before the two were put together, for looking up what was where. */
+  beforeMerge?: string
+  /** It has been told what there is to settle. */
+  knowsConflict?: boolean
   /** What it said last. */
   said?: string
   /** Word for it, passed on when a stove is free. */
@@ -82,6 +90,8 @@ export type Cook = Dish & {
   tasted?: { tree: string; text: string }
   /** What of it is in the project, the newest last, so it can be taken back. */
   landed?: { from: string; to: string }[]
+  /** Taking it back did not work, since the project has other changes in the same lines. */
+  isStuck?: boolean
 }
 
 export type Order = {

@@ -33,6 +33,8 @@ export type World = {
   clock: ReturnType<typeof mock.clock>
   /** Every file on this computer: a path and what is in it. */
   files: Map<string, string>
+  /** Links, and where they lead. */
+  links: Map<string, string>
   /** What the ticket's commands do, by their words. */
   commands: Record<string, (at: { cwd: string; env: Record<string, string> }) => Answer | void>
   /** Every command that is not git's. */
@@ -50,6 +52,8 @@ export type World = {
   isDeaf: boolean
   isPlaced: boolean
   isOpen: boolean
+  /** How the panel was opened, each time. */
+  opened: { focus?: boolean }[]
   focused: string[]
   notes: string[]
   toasts: string[]
@@ -69,16 +73,16 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
   const it: World = {
     clock,
     files: new Map([[`${ROOT}/index.html`, 'hello\n'], [`${ROOT}/src/car.js`, 'drive()\n']]),
-    commands: {}, ran: [],
+    links: new Map(), commands: {}, ran: [],
     git: { isRepo: true, version: 'git version 2.51.0', ignores: [], loose: '0 0', refs: new Map(), worktrees: new Map() },
     agents: [], spawned: [], sent: [], stopped: [], registered: [], settings: {}, taken: [],
-    isDeaf: false, isPlaced: true, isOpen: false, focused: [], notes: [], toasts: [], prompts: [],
+    isDeaf: false, isPlaced: true, isOpen: false, opened: [], focused: [], notes: [], toasts: [], prompts: [],
     pass: async seconds => {
       for (let second = 0; second < seconds; second++) await clock.advance(1000)
     },
     look: folder => Object.fromEntries([...it.files].flatMap(([path, text]) => {
       const inside = path.startsWith(`${folder}/`) ? path.slice(folder.length + 1) : ''
-      return inside && !/^\.git\/|^\.megacook\/|^\.claude\/worktrees\//.test(inside) && !it.git.ignores.some(name => inside.startsWith(name)) ? [[inside, text]] : []
+      return inside && !/^\.git(?:\/|$)|^\.megacook\/|^\.claude\/worktrees\//.test(inside) && !it.git.ignores.some(name => inside.startsWith(name)) ? [[inside, text]] : []
     }).sort(([one], [other]) => (one! < other! ? -1 : 1))),
     copy: name => {
       const path = [...it.git.worktrees.keys()].find(one => one.endsWith(`-${name.toLowerCase()}`))
@@ -104,7 +108,8 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
   on('tool.register', (_, e) => (it.registered.push({ ...e }), { value: { tool: `mcp__megacook__${e.name}` } }))
   on('agent.register', (_, e) => (it.registered.push({ ...e }), { value: { agent: `megacook:${e.name}` } }))
 
-  on('ui.open', () => {
+  on('ui.open', (_, e) => {
+    it.opened.push(e)
     it.isOpen = it.isPlaced
     return { value: it.isPlaced ? { isPlaced: true } : { isPlaced: false, reason: 'no-surface' } }
   })
@@ -125,7 +130,7 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
   on('agent.spawn', (_, e) => {
     const agentId = `agent-${it.agents.length + 1}`
     const { subagent_type: type, cwd = '' } = e as unknown as { subagent_type: string; cwd?: string }
-    it.agents.push({ id: agentId, type, label: e.description, taskStatus: 'running', cost: { usd: 0 }, cwd } as unknown as AgentInfo)
+    it.agents.push({ id: agentId, type, label: e.description, description: e.description, taskStatus: 'running', cost: { usd: 0 }, cwd } as unknown as AgentInfo)
     it.spawned.push({ agentId, prompt: e.prompt, cwd })
     // The engine takes no agent id from anyone else, so the mod finds this one in the list.
     return { model: 'claude' }
@@ -156,7 +161,13 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
   on('fs.read', (_, e) => ({ value: e.as === 'bytes' ? { base64: need(e.path) } : need(e.path) }))
   on('fs.write', (_, e) => (it.files.set(e.path, e.text), { value: undefined }))
   on('fs.remove', (_, e) => (need(e.path), it.files.delete(e.path), { value: undefined }))
-  on('fs.stat', (_, e) => ({ value: { kind: 'file', size: need(e.path).length, mtimeMs: 0, isLink: false, version: 1 } }))
+  on('fs.stat', (_, e) => {
+    const [link, target] = [...it.links].find(([one]) => e.path === one || e.path.startsWith(`${one}/`)) ?? []
+    const realPath = link === undefined ? e.path : `${target}${e.path.slice(link.length)}`
+    const isFile = it.files.has(realPath)
+    if (!isFile && !isFolder(realPath)) return { deny: `fs.stat ${e.path} failed: ENOENT` }
+    return { value: { kind: isFile ? 'file' : 'dir', size: isFile ? need(realPath).length : 0, mtimeMs: 0, isLink: e.path === link, version: 1, ...(e.resolve ? { realPath } : {}) } as never }
+  })
 
   // --------------------------------------------------------------------- git
 
@@ -185,16 +196,17 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
     const [one, other] = [filesOf(from), filesOf(to)]
     return [...new Set([...Object.keys(one), ...Object.keys(other)])].sort().filter(path => one[path] !== other[path]).map(path => ({ path, was: one[path], now: other[path] }))
   }
+  const ignoredIn = (folder: string) => [...it.files.keys()].filter(path => path.startsWith(`${folder}/`)).map(path => path.slice(folder.length + 1)).filter(path => it.git.ignores.some(name => path.startsWith(name)))
   const linesIn = (text: string | undefined) => (text ? text.trimEnd().split('\n').length : 0)
 
   const git = (args: string[], dir: string, env: Record<string, string>, stdin = ''): Answer => {
-    const at = args.findIndex(word => ['rev-parse', 'init', 'check-ignore', 'add', 'write-tree', 'ls-files', 'update-index', 'commit-tree', 'update-ref', 'diff-tree', 'diff', 'apply', 'merge-tree', 'read-tree', 'checkout', 'worktree', 'ls-tree', 'grep', 'for-each-ref'].includes(word))
+    const at = args.findIndex(word => ['rev-parse', 'init', 'check-ignore', 'add', 'write-tree', 'ls-files', 'update-index', 'commit-tree', 'update-ref', 'diff-tree', 'diff', 'apply', 'merge-tree', 'read-tree', 'checkout', 'worktree', 'ls-tree', 'grep', 'for-each-ref', 'checkout-index'].includes(word))
     const verb = args[at]
     const rest = args.slice(at + 1)
     const index = env.GIT_INDEX_FILE ?? ''
     switch (verb) {
       case 'rev-parse':
-        if (rest.includes('--git-path')) return { stdout: `${dir}/.git/index\n` }
+        if (rest.includes('--absolute-git-dir')) return { stdout: `${dir}/.git\n` }
         if (rest.at(-1)!.endsWith('^{tree}')) return { stdout: `${commitOf(rest.at(-1)!.slice(0, -7)).tree}\n` }
         return it.git.isRepo ? { stdout: `${ROOT}/.git\n${ROOT}\n\n` } : { exitCode: 128, stderr: 'fatal: not a git repository (or any of the parent directories): .git' }
       case 'init':
@@ -208,6 +220,8 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
       case 'write-tree':
         return { stdout: `${treeId(indexes.get(index)!)}\n` }
       case 'ls-files':
+        if (rest.includes('--eol')) return {}
+        if (rest.includes('--ignored')) return { stdout: ignoredIn(dir).map(path => `${path}\0`).join('') }
         return { stdout: Object.entries(indexes.get(index)!).filter(([path]) => rest.includes(path)).map(([path, text]) => `100644 ${idOf(text)} 0\t${path}\0`).join('') }
       case 'update-index': {
         const files = { ...indexes.get(index) }
@@ -239,20 +253,10 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
       }
       case 'apply': {
         const list = JSON.parse(it.files.get(rest.at(-1)!)!) as { path: string; was?: string; now?: string }[]
-        const steps = rest.includes('-R') ? list.map(({ path, was, now }) => ({ path, was: now, now: was })) : list
-        if (rest.includes('--cached')) {
-          const files = { ...indexes.get(index) }
-          if (steps.some(({ path, was }) => files[path] !== was)) return { exitCode: 1, stderr: 'error: patch does not apply' }
-          for (const { path, now } of steps) {
-            if (now === undefined) delete files[path]
-            else files[path] = now
-          }
-          indexes.set(index, files)
-          return {}
-        }
-        const bad = steps.find(({ path, was }) => it.files.get(`${dir}/${path}`) !== was)
+        const bad = list.find(({ path, was }) => it.files.get(`${dir}/${path}`) !== was)
         if (bad) return { exitCode: 1, stderr: `error: ${bad.path}: patch does not apply` }
-        for (const { path, now } of steps) {
+        if (rest.includes('--check')) return {}
+        for (const { path, now } of list) {
           if (now === undefined) it.files.delete(`${dir}/${path}`)
           else it.files.set(`${dir}/${path}`, now)
         }
@@ -286,6 +290,9 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
           const [path, commit] = [rest.at(-2)!, rest.at(-1)!]
           it.git.worktrees.set(path, commit)
           fill(path, filesOf(commit))
+          const own = `${ROOT}/.git/worktrees/${path.slice(path.lastIndexOf('/') + 1)}`
+          it.files.set(`${path}/.git`, `gitdir: ${own}\n`)
+          it.files.set(`${own}/gitdir`, `${path}/.git\n`)
         }
         if (rest[0] === 'remove') {
           it.git.worktrees.delete(rest.at(-1)!)
@@ -311,7 +318,8 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
     const { cwd = ROOT, env = {}, stdin, sandbox = false } = (e.init ?? {}) as { cwd?: string; env?: Record<string, string>; stdin?: string; sandbox?: boolean }
     const whole = (answer: Answer | void) => ({ value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...answer } })
     if (argv[0] === 'git') return whole(argv[1] === '--version' ? { stdout: it.git.version } : git(argv.slice(1), cwd, env, stdin))
-    if (argv[0] === 'rm') return whole(void it.files.delete(argv.at(-1)!))
+    if (argv[0] === 'cat') return whole({ stdout: it.files.get(argv.at(-1)!) ?? '' })
+    if (argv[0] === 'rm') return whole(argv.slice(argv.indexOf('--') + 1).forEach(path => it.files.delete(path.replace(/^\.\//, `${cwd}/`))))
     if (argv[0] === 'sh' && argv[2]?.includes('xargs')) return whole({ stdout: it.git.loose })
     if (argv[0] === 'sh' && argv.length > 3) return whole()
     it.ran.push({ argv, cwd, env, sandbox })

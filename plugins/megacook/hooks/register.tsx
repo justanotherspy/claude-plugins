@@ -8,24 +8,26 @@
 
 import type { Register } from 'claude-code'
 
-import { COOK_PROMPT, describe, readCap, TICKET_SCHEMA, ticketText } from '../lib/ticket.ts'
+import { COOK_PROMPT, describe, leftText, readCap, returnText, TICKET_SCHEMA, ticketText } from '../lib/ticket.ts'
 import {
-  askIsOver, brake, changeCap, cleanUp, COOK, explain, guard, hangTicket, isAgreed, isPanelOpen, later, leave, letThemCook, loadLeftovers, noteAsk, noteDoing, PANE, readTending, refreshSave, settings, settleIn, show, shutKitchen, start, stopAll,
-  takeOrder, takePlate, turnOver,
+  askIsOver, brake, cleanUp, COOK, explain, guard, halted, hangTicket, isAgreed, isHired, isPanelOpen, isSeen, later, leave, loadLeftovers, markSeen, noteAsk, noteDoing, PANE, readTending, refreshSave, reopen, settings, settleIn, show, shutKitchen,
+  start, stopAll, takeOrder, takePlate, tell, turnOver,
 } from './kitchen.ts'
-import { editIsOpen, readBusy, readLeftovers, readNotice, readOrder, type Engine } from './state.ts'
-import { band, hold, wall } from './wall.tsx'
+import { editIsOpen, readAgreed, readBusy, readLeftovers, readNotice, readOrder, type Engine } from './state.ts'
+import { band, hold, light, wall } from './wall.tsx'
 
 const HELP = `/megacook <what to build>  Claude writes a ticket for it, and you say go
 /megacook                  open the wall
 /megacook go               start the ticket that is up
 /megacook tell <cook> ...  say something to one cook, at work or not
 /megacook keep <cook>      put its work in your project, or undo to take it back
+/megacook keep <cook> anyway   the same when its taste test failed; undo <cook> anyway
+                           only strikes it off, when undo cannot take it out
 /megacook fire <cook>      let it go, or rehire it
 /megacook stop             stop every cook, or the one you name
 /megacook cap <dollars>    change what this order may cost
 /megacook status           the order, as text
-/megacook close            close the order, or tear up the ticket
+/megacook close            close the order, or tear up the ticket; reopen opens it again
 /megacook clean            delete the copies an order left behind`
 
 const SUMMARY = 'Cook something big: several agents at once, a wall of what they made, and a spending cap'
@@ -52,10 +54,48 @@ async function enroll($: Engine): Promise<void> {
 /** The order in words, for where no panel can be shown. */
 async function inWords($: Engine): Promise<string> {
   const order = await readOrder($)
+  // Whoever gets this has what would run before their eyes.
+  await markSeen($)
   if (order?.stage === 'ticket') return `${ticketText(order)}\n\nStart it with /megacook go, or say what to change.`
   // What the panel says at its top, for who does not see it.
   const last = (await readBusy($)) ?? (await readNotice($))?.text
-  return [describe(order, { isFull: true }), last].filter(Boolean).join('\n\n')
+  return [describe(order, { isFull: true }), order?.stage === 'cooking' && (await readAgreed($)) !== order.id && returnText(order), last].filter(Boolean).join('\n\n')
+}
+
+/** `/megacook go`: a yes to the ticket, or to the commands of an order that came back. It counts once the person has had them before their eyes. */
+async function sayYes($: Engine): Promise<string | undefined> {
+  const order = await readOrder($)
+  if (!order || order.stage === 'done') return 'There is no ticket up. /megacook and what to build gets you one.'
+  if (order.stage === 'cooking' && (await readAgreed($)) === order.id) return 'This order is open already. /megacook status says how it goes.'
+  const wasSeen = await isSeen($)
+  const isShown = await show($)
+  if (!wasSeen) {
+    if (!isShown) return `${await inWords($)}\n\nNothing has started. Read this first, and type /megacook go again.`
+    await tell($, 'Nothing has started. Read this first, and then press the button or type /megacook go again.')
+    return undefined
+  }
+  const trouble = await light($)
+  if (trouble) return trouble
+  return isShown ? undefined : order.stage === 'ticket' ? 'The cooks are starting. /megacook status says how it goes.' : 'The commands of this order may run again. /megacook tell <cook> <what> sends a cook back to work.'
+}
+
+/** What `/megacook clean` says where no panel can be shown. */
+async function cleanText($: Engine): Promise<string> {
+  const left = await readLeftovers($)
+  if (!left.length) return 'No order has left anything here.'
+  const order = await readOrder($)
+  const list = left.map(one => {
+    const { title, warning } = leftText(order, one)
+    return `- ${one.orderId}: ${title}${one.isThis ? ' (this order)' : ''}${warning ? `. ${warning}` : ''}`
+  })
+  return `Orders with copies here:\n${list.join('\n')}\n/megacook clean <order> deletes one, for good. What you kept stays in your project.`
+}
+
+/** Ends a cook's step without a request. */
+async function* halt({ turnId, index }: { turnId: string; index: number }, text: string) {
+  yield { kind: 'text' as const, index: 0, text }
+  yield { kind: 'stop' as const, stopReason: 'end_turn' as const, usage: null }
+  return { turnId, index, answer: text, toolUses: [], stopReason: 'end_turn' as const, usage: null }
 }
 
 export const register: Register = (on, options) => {
@@ -94,7 +134,8 @@ export const register: Register = (on, options) => {
         description: 'One of the agents Megacook sends to work. Megacook starts it by itself.',
         prompt: COOK_PROMPT,
         permissionMode: 'acceptEdits',
-        disallowedTools: ['Agent', 'Workflow', 'Skill', 'EnterWorktree', 'ExitWorktree', TICKET, WALL],
+        // What would outlive the cook, reach another agent, or go on in a place nobody watches.
+        disallowedTools: ['Agent', 'Workflow', 'Skill', 'EnterWorktree', 'ExitWorktree', 'Monitor', 'SendMessage', 'TaskStop', 'CronCreate', 'ScheduleWakeup', TICKET, WALL],
         model: settings.model,
       })
       await settleIn($)
@@ -113,43 +154,55 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'megacook' }, async ($, e) => {
     const words = (e.args ?? '').trim()
+    const said = words.toLowerCase().replace(/[.!]+$/, '').replace(/\s+/g, ' ')
     const orText = async (isPlaced: boolean) => (isPlaced ? {} : { text: await inWords($) })
     try {
-      switch (words.toLowerCase()) {
+      switch (said) {
         case '':
         case 'wall':
         case 'open':
           return orText(await show($))
         case 'go':
         case 'cook':
-        case 'let them cook':
-          if ((await readOrder($))?.stage !== 'ticket') return { text: 'There is no ticket up. /megacook and what to build gets you one.' }
-          start($, 'Opening the kitchen', () => letThemCook($))
-          return (await show($)) ? {} : { text: 'The cooks are starting. /megacook status says how it goes.' }
+        case 'let them cook': {
+          const text = await sayYes($)
+          return text === undefined ? {} : { text }
+        }
         case 'stop':
-          await stopAll($)
-          return { text: 'Every cook is stopped. Their copies are as they left them.' }
+        case 'stop all':
+        case 'stop now':
+        case 'stop everyone':
+        case 'stop everybody':
+          if (await stopAll($)) return { text: 'Every cook is stopped. Their copies are as they left them.' }
+          return { text: (await readOrder($))?.stage === 'ticket' ? 'Nothing is cooking. /megacook close tears up the ticket.' : 'Nothing is cooking.' }
         case 'close':
+        case 'close the kitchen':
           return { text: await shutKitchen($) }
+        case 'reopen':
+        case 'open it again':
+          if (!(await reopen($))) return { text: 'There is no closed order to open again.' }
+          return { text: 'The order is open again, and nobody has started. /megacook tell <cook> <what> sends a cook back to work.' }
         case 'status':
           return { text: await inWords($) }
-        case 'clean': {
+        case 'clean':
+        case 'clean up':
           await loadLeftovers($)
-          if (await show($, { at: 'clean' })) return {}
-          const left = await readLeftovers($)
-          return { text: left.length ? `Orders with copies here:\n${left.map(({ orderId, copies }) => `- ${orderId}: ${copies.length}`).join('\n')}\n/megacook clean <order> deletes one, for good.` : 'No order has left anything here.' }
-        }
+          return (await show($, { at: 'clean' })) ? {} : { text: await cleanText($) }
         case 'help':
           return { text: HELP }
       }
-      const [, orderId] = /^clean ([a-z0-9]{6,12})$/.exec(words) ?? []
+      const [, orderId] = /^clean ([a-z0-9]{6,12})$/.exec(said) ?? []
       if (orderId) {
-        await cleanUp($, orderId)
-        return { text: `The copies and save points of ${orderId} are gone.` }
+        await loadLeftovers($)
+        if ((await readLeftovers($)).some(one => one.orderId === orderId)) {
+          await cleanUp($, orderId)
+          return { text: `The copies and save points of ${orderId} are gone. What you kept is still in your project.` }
+        }
+        // Without a digit it is a word, and something to clean up in the project.
+        if (/\d/.test(orderId)) return { text: `No order called ${orderId} has left anything here.` }
       }
-      const [, dollars] = /^cap\s+(\$?[\d.]+)$/i.exec(words) ?? []
-      if (dollars !== undefined) return { text: await changeCap($, dollars) }
       const tending = await readTending($, words)
+      if (tending && 'text' in tending) return tending
       if (tending) {
         start($, tending.label, tending.job)
         return (await isPanelOpen($)) ? {} : { text: `${tending.label}. /megacook status says how it went.` }
@@ -199,7 +252,8 @@ export const register: Register = (on, options) => {
     if (e.tool === TICKET || e.tool === WALL || e.tool === PLATE) return { decision: 'allow' }
     if (!e.agentId) return answer
     // A cook may run the ticket's own commands without asking, to the letter as the person read them.
-    if (e.tool === 'Bash' && (await isAgreed($, e.agentId, (e.input as { command?: unknown }).command))) return { decision: 'allow' }
+    const { command, dangerouslyDisableSandbox: isLoose } = (e.input ?? {}) as { command?: unknown; dangerouslyDisableSandbox?: unknown }
+    if (e.tool === 'Bash' && isLoose !== true && (await isAgreed($, e.agentId, command))) return { decision: 'allow' }
     await noteAsk($, e.agentId, e.tool, e.input)
     return answer
   })
@@ -220,10 +274,10 @@ export const register: Register = (on, options) => {
 
   on('turn.step', async function* ($, e, next) {
     const why = e.agentId ? await brake($, e.agentId) : undefined
-    if (!why) return yield* next(e)
-    yield { kind: 'text', index: 0, text: why }
-    yield { kind: 'stop', stopReason: 'end_turn', usage: null }
-    return { turnId: e.turnId, index: e.index, answer: why, toolUses: [], stopReason: 'end_turn', usage: null }
+    return yield* why ? halt(e, why) : next(e)
+  }).catch(async function* (_, e, next) {
+    // A step nobody could check may cost money nobody counted.
+    return yield* !next.called && e.agentId && isHired(e.agentId) ? halt(e, halted('it could not check the heat')) : next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
@@ -237,7 +291,7 @@ export const register: Register = (on, options) => {
   // What a cook says is on the wall. It need not wake the conversation as well.
   on('agent.report', async ($, e, next) => {
     const order = await readOrder($)
-    return order?.cooks.some(({ bills }) => e.agentId in bills) ? { consumed: 'on the wall' } : next(e)
+    return isHired(e.agentId) || order?.cooks.some(({ bills }) => e.agentId in bills) ? { consumed: 'on the wall' } : next(e)
   })
 
   // ------------------------------------------------------------ what it draws

@@ -25,3 +25,6 @@ export function whereTo(before: Aim | undefined, now: Aim, held: string): string
   const next = after[held]
   return next !== undefined && keys.includes(next) ? next : safe
 }
+
+/** Where the keyboard was last, for as long as the panel stays open. */
+export const ring: { aimed?: Aim | undefined; held: string } = { held: '' }

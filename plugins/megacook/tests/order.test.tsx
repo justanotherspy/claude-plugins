@@ -1,77 +1,10 @@
 /** An order from the first words to a clean project, on every surface, with pretend cooks. */
 
-import type { CommandRunInput } from 'claude-code'
 import { describe, expect, test, type Engine } from 'claude-code/testing'
 
 import { whereTo } from '../lib/keys.ts'
+import { agentOf, begin, COOK, cook, cooking, fill, hang, kitchen, PLATE, say, shown, STATIONS, step, SURFACES, TAKES, type } from './steps.ts'
 import { BAND, PANE, PNG, ROOT, world, type World } from './world.ts'
-
-const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
-const COOK = 'megacook:cook'
-const PLATE = 'mcp__megacook__plate'
-
-const begin = ($: Engine) => $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
-const type = ($: Engine, args = '') => $.command.run({ command: 'megacook', args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 120 } } as unknown as CommandRunInput)
-
-type Drawn = {
-  find: (query: { key?: string; text?: string | RegExp; type?: string }) => Promise<{ key: string | undefined; text: string; props: Record<string, unknown> } | undefined>
-  findAll: (query: { key?: string; text?: string | RegExp; type?: string }) => Promise<{ props: Record<string, unknown> }[]>
-}
-
-const shown = async (ui: Drawn): Promise<string> => (await ui.find({}))?.text ?? ''
-
-const TAKES = {
-  title: 'A racing page',
-  kind: 'takes',
-  cooks: [
-    { dish: 'calm', brief: 'Make index.html calm.', counts: '3 cars' },
-    { dish: 'loud', brief: 'Make index.html loud.' },
-    { dish: 'paper', brief: 'Make index.html look like paper.' },
-  ],
-  look: 'fast',
-  first_bite: 'one car on a road',
-  show: 'shoot',
-  taste: 'check',
-}
-
-const STATIONS = {
-  title: 'A racing game',
-  kind: 'stations',
-  cooks: [
-    { dish: 'the car', brief: 'Make the car drive.', files: ['src/car.js'] },
-    { dish: 'the road', brief: 'Make the road.', files: ['src/road'] },
-  ],
-}
-
-async function hang($: Engine, ticket: Record<string, unknown> = TAKES): Promise<string> {
-  const { result } = (await $.tool.call({ tool: 'mcp__megacook__ticket', ...ticket })) as { result?: unknown }
-  return String(result)
-}
-
-/** What a real cook's turn does, as the engine raises it: the work, the plate, and the last word. */
-async function cook($: Engine, it: World, name: string, files: Record<string, string>, { usd = 0.5, says = `${name} is done.`, reason = 'answer' }: { usd?: number; says?: string; reason?: string } = {}): Promise<void> {
-  const { agentId, cwd } = it.spawned.findLast(({ prompt }) => prompt.startsWith(`You are ${name}.`))!
-  for (const [path, text] of Object.entries(files)) it.files.set(`${cwd}/${path}`, text)
-  Object.assign(it.agent(agentId), { cost: { usd }, taskStatus: 'completed' })
-  await $.turn.complete({ turnId: 't', agentId, answer: says, reason } as never)
-  await it.pass(3)
-}
-
-const agentOf = (it: World, name: string): string => it.spawned.findLast(({ prompt }) => prompt.startsWith(`You are ${name}.`))!.agentId
-
-/** One request of a cook's model: whether it went out, and what the cook was told if not. */
-async function step($: Engine, agentId: string): Promise<{ answer: string }> {
-  const stream = $.turn.step({ turnId: 't', index: 0, model: 'claude', messageCount: 1, agentId })
-  let next = await stream.next()
-  while (!next.done) next = await stream.next()
-  return next.value as { answer: string }
-}
-
-/** The show and taste commands of the ticket: a picture, and a test that passes. */
-function kitchen(it: World): void {
-  it.commands.shoot = ({ env }) => void it.files.set(env.PLATE!, PNG)
-  it.commands.check = () => ({})
-}
 
 describe('an order of takes', () => {
   for (const surface of SURFACES) {
@@ -198,16 +131,6 @@ describe('an order of takes', () => {
   })
 })
 
-/** Hangs a ticket, says go, and gives the wall. */
-async function cooking($: Engine, it: World, ticket: Record<string, unknown> = TAKES) {
-  await begin($)
-  expect(await hang($, ticket)).toContain('The ticket is up')
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'go' })
-  await it.pass(3)
-  return ui
-}
-
 describe('an order of stations', () => {
   test('lands them one after the other, each on top of what is there', async ($, on) => {
     const it = world(on)
@@ -241,7 +164,7 @@ describe('an order of stations', () => {
     const ticket = await shown(ui)
     for (const words of ['To show the work of Basil and Pepper  $ shoot', "To show Miso's work  $ map", 'Before the work of Basil and Pepper lands  $ check', "Before Miso's work lands  $ measure"]) expect(ticket).toContain(words)
     const { text } = (await type($, 'status')) as { text?: string }
-    expect(text).toContain("- to show Miso's work: map")
+    expect(text).toContain("To show Miso's work:\n```sh\nmap\n```")
     await ui.press({ key: 'go' })
     await it.pass(3)
     expect(it.spawned[1]!.prompt).toContain('exactly as written: measure')
@@ -276,7 +199,7 @@ describe('an order of stations', () => {
     expect(await shown(ui)).toContain("Basil left git's conflict markers in src/car.js")
     await ui.press({ key: 'keep' })
     await it.pass(2)
-    expect(await shown(ui)).toContain("still have git's conflict markers")
+    expect(await shown(ui)).toContain('Basil has not settled src/car.js with your project yet.')
     await cook($, it, 'Basil', { 'src/car.js': 'mine(); fast()\n' })
     expect(await shown(ui)).toContain('Basil settled it.')
     await ui.press({ key: 'keep' })
@@ -337,12 +260,12 @@ describe('the heat', () => {
     await begin($)
     await hang($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    await ui.input({ key: 'cap', text: 'lots', kind: 'change' })
+    await fill(ui, 'Heat cap in dollars', 'lots', 'change')
     await ui.press({ key: 'go' })
     await it.pass(2)
     expect(it.spawned).toEqual([])
     expect(await shown(ui)).toContain('has to be a number of dollars')
-    await ui.input({ key: 'cap', text: '$4', kind: 'change' })
+    await fill(ui, 'Heat cap in dollars', '$4', 'change')
     await ui.press({ key: 'go' })
     await it.pass(3)
     expect(it.spawned.length).toBe(3)
@@ -394,11 +317,11 @@ describe('the boss', () => {
     await it.pass(3)
     expect(it.sent.at(-1)!.text).toContain('This is overcooked.')
     await cook($, it, 'Basil', { 'index.html': 'calmer\n' })
-    await ui.input({ key: 'work-basil', text: 'less blue' })
+    await fill(ui, 'Back to work', 'less blue')
     await it.pass(3)
     expect(it.sent.at(-1)!.text).toBe('less blue')
     // One that is at work hears it there and then.
-    await ui.input({ key: 'work-basil-1', text: 'and a bigger title' })
+    await fill(ui, 'Tell Basil', 'and a bigger title')
     await it.pass(1)
     expect(it.sent.at(-1)!.text).toBe('and a bigger title')
     expect(await shown(ui)).toContain('Basil hears that at its next step.')
@@ -421,37 +344,35 @@ describe('the boss', () => {
     await type($, 'keep basil simple')
     await it.pass(2)
     expect(it.prompts.length).toBe(1)
-    await type($, 'go')
-    await it.pass(3)
-    const say = async (words: string): Promise<string> => {
-      const { text } = (await type($, words)) as { text?: string }
-      await it.pass(3)
-      return text ?? ''
-    }
-    expect(await say('tell miso add a horn')).toContain('Telling Miso.')
+    // The person has not read what will run, so the first go only shows it.
+    const unread = await say($, it, 'go')
+    for (const words of ['shoot', 'Nothing has started. Read this first']) expect(unread).toContain(words)
+    expect(it.spawned).toEqual([])
+    expect(await say($, it, 'go')).toContain('The cooks are starting.')
+    expect(await say($, it, 'tell miso add a horn')).toContain('Telling Miso.')
     expect(it.sent.at(-1)).toEqual({ agentId: agentOf(it, 'Miso'), text: 'add a horn' })
-    expect(await say('tell miso')).toContain('Say what')
-    await say('keep basil')
-    expect(await say('status')).toContain('Basil is still at it.')
+    expect(await say($, it, 'tell miso')).toContain('Say what')
+    await say($, it, 'keep basil')
+    expect(await say($, it, 'status')).toContain('Basil is still at it.')
     await cook($, it, 'Basil', { 'index.html': 'calm\n' })
-    await say('Fire pepper')
+    await say($, it, 'Fire pepper')
     expect(it.stopped).toEqual([agentOf(it, 'Pepper')])
-    expect(await say('keep basil')).toContain('/megacook status')
+    expect(await say($, it, 'keep basil')).toContain('/megacook status')
     expect(it.files.get(`${ROOT}/index.html`)).toBe('calm\n')
-    expect(await say('status')).toContain('It cooked. 1 file of Basil\'s is in your project')
-    await say('fire basil')
-    expect(await say('status')).toContain('Take it back first.')
-    await say('undo basil')
+    expect(await say($, it, 'status')).toContain('It cooked. 1 file of Basil\'s is in your project')
+    await say($, it, 'fire basil')
+    expect(await say($, it, 'status')).toContain('Take it back first.')
+    await say($, it, 'undo basil')
     expect(it.files.get(`${ROOT}/index.html`)).toBe('hello\n')
-    await say('rehire pepper')
+    await say($, it, 'rehire pepper')
     expect(it.sent.at(-1)!.text).toContain('the person took it back')
-    // Words that name no cook are an order, and one is open.
-    expect(await say('keep the shop simple')).toContain('An order is still open')
+    // Somebody means a cook while there are any, and has to hear their names.
+    expect(await say($, it, 'keep the shop simple')).toContain('No cook is called the. The cooks are Basil, Miso and Pepper.')
     expect(it.prompts.length).toBe(1)
     const out = [agentOf(it, 'Miso'), agentOf(it, 'Pepper')]
-    expect(await say('close')).toContain('The kitchen is closed')
+    expect(await say($, it, 'close')).toContain('The kitchen is closed')
     expect(it.stopped).toEqual(expect.arrayContaining(out))
-    await say('a shop that is simple')
+    await say($, it, 'a shop that is simple')
     expect(it.prompts.length).toBe(2)
   })
 
@@ -464,7 +385,7 @@ describe('the boss', () => {
     await ui.press({ key: 'open-basil' })
     await ui.press({ key: 'keep' })
     await it.pass(3)
-    await ui.input({ key: 'work-basil', text: 'a footer' })
+    await fill(ui, 'Back to work', 'a footer')
     await it.pass(3)
     await cook($, it, 'Basil', { 'footer.html': 'bye\n' })
     // Another version goes on from its own work, not from Basil's.
@@ -505,7 +426,7 @@ describe('the boss', () => {
     await cook($, it, 'Basil', { 'index.html': 'calm\n' })
     it.isDeaf = true
     await ui.press({ key: 'open-basil' })
-    await ui.input({ key: 'work-basil', text: 'less blue' })
+    await fill(ui, 'Back to work', 'less blue')
     await it.pass(3)
     const last = it.spawned.at(-1)!
     expect(last.cwd).toBe(it.copy('Basil'))
@@ -522,7 +443,7 @@ describe('the boss', () => {
     expect(it.spawned.map(({ prompt }) => prompt.split('.')[0])).toEqual(['You are Miso'])
     it.commands['npm ci'] = () => ({})
     await ui.press({ key: 'open-basil' })
-    await ui.input({ key: 'work-basil', text: 'try again' })
+    await fill(ui, 'Back to work', 'try again')
     await it.pass(3)
     // The command runs again, since it had not worked.
     expect(it.ran.filter(({ cwd }) => cwd.endsWith('basil')).length).toBe(2)
@@ -634,7 +555,7 @@ describe('what a cook may do', () => {
     const agentId = agentOf(it, 'Miso')
     await $.tool.check({ tool: 'Bash', input: { command: 'npm install\n  left-pad' }, agentId } as never)
     expect(await shown(ui)).toContain('Waits for your yes: npm install left-pad')
-    expect(((await type($, 'status')) as { text: string }).text).toContain('Miso: cooking, loud. Waits for a yes to: npm install left-pad')
+    expect(((await type($, 'status')) as { text: string }).text).toContain('Miso: cooking, loud, $0.00. Waits for a yes to: npm install left-pad')
     await $.tool.call({ tool: 'Bash', command: 'npm install left-pad', agentId } as never)
     expect(await shown(ui)).not.toContain('Waits for')
   })
@@ -669,7 +590,7 @@ describe('coming back', () => {
     expect(it.ran.length).toBe(many)
     expect(it.files.get(`${ROOT}/index.html`)).toBe('hello\n')
     // Its cook may go on. The picture stays until a new one may be taken.
-    await ui.input({ key: 'work-basil', text: 'greener' })
+    await fill(ui, 'Back to work', 'greener')
     await it.pass(3)
     await cook($, it, 'Basil', { 'index.html': 'green\n' })
     expect(it.ran.length).toBe(many)
@@ -782,11 +703,11 @@ describe('the band and the words', () => {
     })
     await begin($)
     it.isPlaced = false
-    expect(await hang($)).toContain('/megacook go')
+    expect(await hang($)).toContain('type /megacook to read it')
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
     expect(await shown(ui)).toContain('A ticket is up: A racing page')
-    await type($, 'go')
-    await it.pass(3)
+    await say($, it, 'status')
+    await say($, it, 'go')
     expect(await shown(ui)).toContain('3 cooking')
     await ui.press({ key: 'band-stop' })
     await it.pass(1)
@@ -800,7 +721,7 @@ describe('the band and the words', () => {
     await begin($)
     await hang($)
     const { text } = (await type($)) as { text?: string }
-    for (const words of ['A racing page', 'Basil: calm (3 cars)', '- to show the work: shoot', '- before the work lands: check', 'Heat cap: $10.00', '/megacook go']) expect(text).toContain(words)
+    for (const words of ['A racing page', 'Basil: calm (3 cars)', 'To show the work:\n```sh\nshoot\n```', 'Before the work lands:\n```sh\ncheck\n```', 'Heat cap: $10.00', '/megacook go']) expect(text).toContain(words)
   })
 })
 

@@ -2,10 +2,10 @@
 
 import type { RenderInput } from 'claude-code'
 
-import { whereTo, type Aim } from '../lib/keys.ts'
+import { ring, whereTo, type Aim } from '../lib/keys.ts'
 import { fit, MOST_BYTES } from '../lib/plate.ts'
 import {
-  clip, commandsFor, commandsOf, count, duration, isHeatOff, isIn, isOut, LAST_CALL, money, names, plain, readCap, spent, spentBy, STANDING,
+  clip, commandsFor, commandsOf, count, duration, headline, HIGHEST_CAP, howMany, isHeatOff, isIn, isOut, LAST_CALL, leftText, money, names, plain, readCap, spent, spentBy, STANDING,
 } from '../lib/ticket.ts'
 import type { Cook, CookStatus, Order, Plate } from '../types'
 import {
@@ -40,10 +40,10 @@ const entered = new Map<string, number>()
 const fieldKey = (name: string): string => (entered.has(name) ? `${name}-${entered.get(name)}` : name)
 
 function done(name: string): void {
-  const isHeld = held === fieldKey(name)
+  const isHeld = ring.held === fieldKey(name)
   typed.delete(name)
   entered.set(name, (entered.get(name) ?? 0) + 1)
-  if (isHeld) held = fieldKey(name)
+  if (isHeld) ring.held = fieldKey(name)
 }
 
 /** A field whose words go somewhere on Enter. They come back when that fails. */
@@ -65,14 +65,31 @@ function field($: Engine, name: string, label: string, job: (words: string) => P
   }
 }
 
+/** The field with the cap on a ticket. What is typed there is meant for this ticket, and for the cap it stands next to. */
+const capField = ({ id, cap }: Order): string => `cap-${id}-${cap}`
+const NO_CAP = `The heat cap has to be a number of dollars, up to ${HIGHEST_CAP}.`
+
+/**
+ * Starts the ticket that is up, by the button or by `/megacook go`, with the cap
+ * that stands in its field. Answers what is wrong with that one, if anything.
+ */
+export async function light($: Engine): Promise<string | undefined> {
+  const order = await readOrder($)
+  const words = order?.stage === 'ticket' ? typed.get(capField(order)) : undefined
+  const cap = words === undefined ? undefined : readCap(words)
+  if (words !== undefined && cap === undefined) return `${NO_CAP} Nothing has started.`
+  start($, 'Opening the kitchen', async () => {
+    if (cap !== undefined) await setCap($, cap)
+    await letThemCook($)
+  })
+  return undefined
+}
+
 // --------------------------------------------------------------- the keyboard
 
-/** What has the keyboard, as the engine last said. */
-let held = ''
-let aimed: Aim | undefined
-
+/** Notes what has the keyboard, as the engine last said. */
 export function hold(key: string | undefined): void {
-  if (key !== undefined) held = key
+  if (key !== undefined) ring.held = key
 }
 
 /** The keyboard goes to this once the page that has it is drawn. */
@@ -81,8 +98,8 @@ function leadTo($: Engine, key: string): void {
 }
 
 function aim($: Engine, now: Aim): void {
-  const key = whereTo(aimed, now, held)
-  aimed = now
+  const key = whereTo(ring.aimed, now, ring.held)
+  ring.aimed = now
   if (key !== undefined) leadTo($, key)
 }
 
@@ -191,25 +208,19 @@ function ticketPage($: Engine, shown: Shown, order: Order) {
   const { Box, Button, Input, Text } = ui
   aim($, { page: `ticket ${order.id}`, keys: ['go'], first: 'go', safe: 'go' })
   const about = [['Look', order.look], ['First bite', order.firstBite], ['Leaves out', order.leaveOut]].filter(([, words]) => words !== undefined)
-  const light = async () => {
-    const cap = readCap(typed.get('cap') ?? String(order.cap))
-    if (cap === undefined) return tell($, 'The heat cap has to be a number of dollars, up to 500.', true)
-    done('cap')
-    start($, 'Opening the kitchen', async () => {
-      await setCap($, cap)
-      await letThemCook($)
-    })
+  const cap = capField(order)
+  const pressGo = async () => {
+    const trouble = await light($)
+    if (trouble) await tell($, trouble, true)
   }
   return (
     <Box flexDirection="column" gap={1}>
       <Box flexDirection="column">
-        <Box justifyContent="space-between">
+        <Box justifyContent="space-between" columnGap={2} flexWrap="wrap">
           <Text weight="bold" size="heading">Ticket: {order.title}</Text>
           <Text dimColor>not started</Text>
         </Box>
-        <Text dimColor>
-          {order.kind === 'takes' ? `${order.cooks.length} takes on the same thing. You keep one.` : `${count(order.cooks.length, 'station')}, each its own part. You keep the ones you like.`}
-        </Text>
+        <Text dimColor>{howMany(order)}</Text>
       </Box>
       <Box flexDirection="column">
         {order.cooks.map(cook => (
@@ -238,27 +249,27 @@ function ticketPage($: Engine, shown: Shown, order: Order) {
       </Box>
       {order.isNew && <Text>This folder has no git yet, so this starts with git init. Nothing is committed to a branch of yours.</Text>}
       <Input
-        key={fieldKey('cap')}
+        key={fieldKey(cap)}
         label="Heat cap in dollars"
-        value={typed.get('cap') ?? String(order.cap)}
+        value={typed.get(cap) ?? String(order.cap)}
         submitLabel="set"
-        onInput={words => void typed.set('cap', words)}
+        onInput={words => void typed.set(cap, words)}
         onSubmit={async words => {
-          const cap = readCap(words)
-          if (cap === undefined) return tell($, 'The heat cap has to be a number of dollars, up to 500.', true)
-          done('cap')
-          await setCap($, cap)
+          const dollars = readCap(words)
+          if (dollars === undefined) return tell($, NO_CAP, true)
+          done(cap)
+          await setCap($, dollars)
           leadTo($, 'go')
         }}
       />
       {news}
       <Box columnGap={1} flexWrap="wrap">
-        <Button key="go" hotkey="g" label="Let them cook" variant="primary" autoFocus onPress={light} />
+        <Button key="go" label="Let them cook" variant="primary" autoFocus onPress={pressGo} />
         <Button key="tear" label="Tear it up" onPress={() => tearUp($)} />
         <Button key="close" label="Later" role="dismiss" onPress={() => $.ui.close({ id: PANE })} />
       </Box>
       <Input
-        {...field($, 'send-back', 'Sending it back', async words => {
+        {...field($, `send-back-${order.id}`, 'Sending it back', async words => {
           await sendBack($, words, 'Sent the Megacook ticket back')
           await $.ui.close({ id: PANE })
         })}
@@ -328,9 +339,11 @@ async function wallPage($: Engine, shown: Shown, order: Order) {
   const width = Math.floor((columns - (across - 1) * 2) / across)
   const isShort = isHeatOff(order) || order.cooks.some(cook => cook.status === 'cold' || (cook.status === 'waiting' && cook.note !== undefined))
   const ready = order.cooks.find(cook => cook.status === 'plated')
-  const canHeat = !isClosed && nextCap(order) > order.cap && spent(order) / order.cap >= 0.6
+  // The amount is the one on the button, however often it is pressed.
+  const more = nextCap(order)
+  const canHeat = !isClosed && more > order.cap && spent(order) / order.cap >= 0.6
   const buttons: Press[] = those<Press>([
-    canHeat && { key: 'heat', hotkey: 'h', label: `Turn the heat up to ${money(nextCap(order))}`, variant: isShort ? 'primary' : 'secondary', onPress: () => start($, 'Turning the heat up', () => turnUp($)) },
+    canHeat && { key: 'heat', label: `Turn the heat up to ${money(more)}`, variant: isShort ? 'primary' : 'secondary', onPress: () => start($, 'Turning the heat up', () => turnUp($, more)) },
     out.length > 0 && { key: 'stop', hotkey: 'x', label: 'Stop everyone', onPress: () => start($, 'Stopping everyone', () => stopAll($)) },
     !isClosed && { key: 'shut', label: 'Close the kitchen', onPress: () => start($, 'Closing the kitchen', () => closeOrder($)) },
     isClosed && { key: 'clean', label: 'Clean up', variant: 'primary', onPress: () => openClean($) },
@@ -347,7 +360,7 @@ async function wallPage($: Engine, shown: Shown, order: Order) {
   return (
     <Box flexDirection="column" gap={1}>
       <Box flexDirection="column">
-        <Box justifyContent="space-between">
+        <Box justifyContent="space-between" columnGap={2} flexWrap="wrap">
           <Text weight="bold" size="heading">{order.title}</Text>
           <Text dimColor>{isClosed ? 'closed' : headline(order)}</Text>
         </Box>
@@ -355,7 +368,7 @@ async function wallPage($: Engine, shown: Shown, order: Order) {
       </Box>
       {isAsking && (
         <Box flexDirection="column">
-          <Text color="warning">This order came back with the conversation. Its commands run again once you have read them:</Text>
+          <Text color="warning">This order came back with the conversation. These run on this computer again once you say so:</Text>
           {commandList(shown, order)}
           <Box>
             <Button key="carry-on" label="Carry on" variant="primary" onPress={() => start($, 'Opening the kitchen', () => letThemCook($))} />
@@ -373,17 +386,6 @@ async function wallPage($: Engine, shown: Shown, order: Order) {
   )
 }
 
-
-/** How the order stands, in a few words: `2 cooking, 1 plated`. */
-function headline(order: Order): string {
-  const all: CookStatus[] = ['prepping', 'cooking', 'waiting', 'plated', 'cold', 'failed', 'stopped', 'kept', 'fired']
-  return all
-    .map(status => [status, order.cooks.filter(cook => cook.status === status).length] as const)
-    .filter(([, many]) => many > 0)
-    .map(([status, many]) => `${many} ${STANDING[status]}`)
-    .join(', ')
-}
-
 type Tile = { width: number; at: number; plate: Plate | undefined; png: string | undefined }
 
 /** One cook on the wall. The whole of it opens the cook's own page. */
@@ -391,11 +393,11 @@ function tile($: Engine, { ui, hasCards }: Shown, order: Order, cook: Cook, { wi
   const { Box, Button, Image, Text } = ui
   const color = COLOR[cook.status]
   const stamp = stampOf(order, cook, plate)
-  const figures = [clockOf(cook, at), money(spentBy(cook)), cook.changed.length ? count(cook.changed.length, 'file') : ''].filter(Boolean).join(' · ')
+  const figures = [clockOf(cook, at), money(spentBy(cook)), cook.changedCount ? count(cook.changedCount, 'file') : ''].filter(Boolean).join(' · ')
   const label = `${cook.name}, ${STANDING[cook.status]}: ${cook.dish}. ${figures}${stamp ? `. ${stamp}` : ''}`
   const size = plate?.picture && fit(plate.picture, { columns: width - 2, rows: 12 })
   const picture = png !== undefined && size && <Image key={`plate-${cook.id}`} source={{ png }} {...size} alt={`${cook.name}'s plate. This place shows no pictures.`} />
-  const words = !picture && (plate?.text ? clip(plate.text.split('\n').slice(plate.isBad ? -3 : 0).slice(0, 3).join('\n'), 240) : isOut(cook) ? !cook.doing && 'Nothing on the plate yet' : 'Nothing on the plate')
+  const words = !picture && (plate?.picture ? 'Its picture is on its own page: open it.' : plate?.text ? clip(plate.text.split('\n').slice(plate.isBad ? -3 : 0).slice(0, 3).join('\n'), 240) : isOut(cook) ? !cook.doing && 'Nothing on the plate yet' : 'Nothing on the plate')
   const open = () => go($, { at: 'cook', id: cook.id })
   const rest = [
     isOut(cook) && cook.doing && <Text dimColor wrap="truncate-end">{cook.doing}</Text>,
@@ -417,7 +419,7 @@ function tile($: Engine, { ui, hasCards }: Shown, order: Order, cook: Cook, { wi
     <Box key={cook.id} width={width} flexDirection="column">
       <Button key={`open-${cook.id}`} plain label={label} onPress={open}>
         <Box flexDirection="column">
-          <Box gap={1}>
+          <Box columnGap={1} flexWrap="wrap">
             <Text color={color}>{isOut(cook) ? '●' : '○'}</Text>
             <Text weight="bold">{cook.name}</Text>
             <Text color={color}>{STANDING[cook.status]}</Text>
@@ -456,8 +458,9 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
     canLand && !other && hasFailed && { key: 'force', label: 'Keep it anyway', onPress: act('Putting it in your project', () => keepIt($, at, { isForced: true })) },
     canLand && other && { key: 'swap', label: `Take ${other.name}'s back`, variant: 'primary', onPress: act('Taking it out of your project', () => takeBack($, { orderId: order.id, id: other.id }, { isAll: true })) },
     isIn(cook) && cook.status !== 'prepping' && { key: 'undo', hotkey: 'u', label: 'Take it back', onPress: act('Taking it out of your project', () => takeBack($, at)) },
+    isIn(cook) && cook.isStuck && { key: 'strike', label: 'Leave it there, off the wall', onPress: act('Striking it off', () => takeBack($, at, { isForced: true })) },
     cook.path !== undefined && cook.status !== 'prepping' && !isAsking && { key: 'look', hotkey: 'l', label: 'Look again', onPress: act(`Looking at what ${cook.name} has`, () => takePlate($, at)) },
-    canHear && isIdle && cook.path !== undefined && { key: 'overcooked', hotkey: 'o', label: 'Overcooked, simplify it', onPress: act(`Sending ${cook.name} back`, () => backToWork($, at, OVERCOOKED)) },
+    canHear && isIdle && cook.path !== undefined && { key: 'overcooked', label: 'Overcooked, simplify it', onPress: act(`Sending ${cook.name} back`, () => backToWork($, at, OVERCOOKED)) },
     (isOut(cook) || cook.status === 'waiting') && { key: 'stop', hotkey: 'x', label: 'Stop', onPress: act(`Stopping ${cook.name}`, () => stopCook($, at, 'stopped')) },
     cook.status !== 'fired' && !isIn(cook) && { key: 'fire', label: "You're fired", onPress: act(`Letting ${cook.name} go`, () => stopCook($, at, 'fired')) },
     cook.status === 'fired' && !isClosed && { key: 'rehire', label: "No, you're rehired", variant: 'primary', onPress: act(`Getting ${cook.name} back`, () => backToWork($, at, REHIRED)) },
@@ -465,7 +468,7 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
   ])
   aim($, {
     page: `cook ${order.id} ${cook.id}`,
-    keys: [...(plate?.picture ? ['picture'] : []), ...buttons.map(({ key }) => key), ...(canHear ? [fieldKey(`work-${cook.id}`)] : [])],
+    keys: [...(plate?.picture ? ['picture'] : []), ...buttons.map(({ key }) => key), ...(canHear ? [fieldKey(`work-${order.id}-${cook.id}`)] : [])],
     first: canLand ? (other ? 'swap' : 'keep') : 'back',
     after: { swap: 'keep' },
     safe: 'back',
@@ -473,7 +476,7 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
   return (
     <Box flexDirection="column" gap={1}>
       <Box flexDirection="column">
-        <Box justifyContent="space-between">
+        <Box justifyContent="space-between" columnGap={2} flexWrap="wrap">
           <Text weight="bold" size="heading">{cook.name}</Text>
           <Text color={COLOR[cook.status]}>
             {isOut(cook) ? '●' : '○'} {STANDING[cook.status]}
@@ -483,6 +486,7 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
         <Text dimColor tabular>
           {[clockOf(cook, clock), money(spentBy(cook)), cook.files.length ? `may touch ${cook.files.join(', ')}` : ''].filter(Boolean).join(' · ')}
         </Text>
+        {cook.path && <Text dimColor wrap="truncate-middle">Its folder: {cook.path}</Text>}
         {cook.status === 'cooking' && cook.doing && <Text dimColor wrap="truncate-end">{cook.doing}</Text>}
         {cook.asks !== undefined && <Text color="warning">Waits for your yes: {cook.asks}</Text>}
         {cook.note && <Text color={cook.status === 'failed' ? 'error' : 'warning'}>{cook.note}</Text>}
@@ -507,19 +511,26 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
         </Box>
       )}
 
-      {cook.changed.length > 0 && (
+      {cook.changedCount > 0 && (
         <Box flexDirection="column">
-          <Text dimColor>{cook.status === 'kept' ? 'In your project now:' : `Would land in your project (${count(cook.changed.length, 'file')}):`}</Text>
-          {cook.changed.slice(0, 12).map(({ path, added, removed, isBinary }) => (
+          <Text dimColor>{cook.status === 'kept' ? 'In your project now:' : `Would land in your project (${count(cook.changedCount, 'file')}):`}</Text>
+          {cook.changed.map(({ path, added, removed, isBinary }) => (
             <Text key={path} wrap="truncate-middle">
               {'  '}{plain(path)} {isBinary ? <Text dimColor>binary</Text> : <Text dimColor tabular>+{added} -{removed}</Text>}
             </Text>
           ))}
-          {cook.changed.length > 12 && <Text dimColor>  and {cook.changed.length - 12} more</Text>}
+          {cook.changedCount > cook.changed.length && cook.base && cook.work && (
+            <Text dimColor>
+              {'  '}and {cook.changedCount - cook.changed.length} more: git diff --stat {cook.base.commit.slice(0, 12)} {cook.work.commit.slice(0, 12)}
+            </Text>
+          )}
           {cook.strays.length > 0 && <Text color="warning">Outside its station: {clip(cook.strays.map(plain).join(', '), 300)}</Text>}
           {cook.mustFix.length > 0 && <Text color="warning">Still in conflict with your project: {clip(cook.mustFix.map(plain).join(', '), 300)}</Text>}
           {Boolean(cook.left) && <Text dimColor>{count(cook.left!, 'file')} the commands left behind will not land.</Text>}
         </Box>
+      )}
+      {cook.unlanded && cook.unlanded.length > 0 && (
+        <Text color="warning">Will not land, since git ignores it or it has a git of its own: {clip(cook.unlanded.join(', '), 300)}</Text>
       )}
 
       {hasFailed && (
@@ -535,7 +546,7 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
       {buttonRow(ui, buttons)}
       {canHear && (
         <Input
-          {...field($, `work-${cook.id}`, 'Passing it on', words => backToWork($, at, words))}
+          {...field($, `work-${order.id}-${cook.id}`, 'Passing it on', words => backToWork($, at, words))}
           label={isIdle ? 'Back to work' : `Tell ${cook.name}`}
           placeholder="the car should drift more, and lose the lens flare"
           submitLabel="send"
@@ -550,25 +561,26 @@ async function cookPage($: Engine, shown: Shown, order: Order, cook: Cook) {
 async function cleanPage($: Engine, { ui, news }: Shown, order: Order | null) {
   const { Box, Button, Text } = ui
   const left = await readLeftovers($)
-  const loose = order ? order.cooks.filter(cook => cook.path !== undefined && cook.changed.length > 0 && cook.status !== 'kept') : []
-  aim($, { page: 'clean', keys: [...left.map(({ orderId }) => orderId), 'back'], first: 'back', safe: 'back' })
+  aim($, { page: 'clean', keys: [...left.map(({ orderId }) => `sweep-${orderId}`), 'back'], first: 'back', safe: 'back' })
   return (
     <Box flexDirection="column" gap={1}>
       <Text weight="bold" size="heading">Clean up</Text>
       <Text>Every order leaves its cooks' copies in .claude/worktrees and its save points in git. Deleting them is for good. What you kept stays in your project.</Text>
       {left.length === 0 && <Text dimColor>There is nothing to clean here.</Text>}
-      {left.map(({ orderId, copies, isThis }) => (
-        <Box key={orderId} flexDirection="column">
-          <Text weight="bold">
-            {isThis ? (order?.title ?? 'This order') : `Another order (${orderId})`}, {count(copies.length, 'copy', 'copies')}
-          </Text>
-          {isThis && loose.length > 0 && <Text color="warning">Not kept, and gone with it: the work of {names(loose)}.</Text>}
-          {!isThis && <Text color="warning">Another session may still be cooking this one.</Text>}
-          <Box>
-            <Button key={`sweep-${orderId}`} label={isThis ? (order?.stage === 'done' ? 'Delete the copies' : 'Stop everyone and delete the copies') : 'Delete it anyway'} onPress={() => start($, 'Cleaning up', () => cleanUp($, orderId))} />
+      {left.map(one => {
+        const { orderId, isThis } = one
+        const { title, warning } = leftText(order, one)
+        const label = !isThis ? 'Delete it anyway' : order?.stage === 'done' ? 'Delete the copies' : 'Stop everyone and delete the copies'
+        return (
+          <Box key={orderId} flexDirection="column">
+            <Text weight="bold">{title}</Text>
+            {warning !== undefined && <Text color="warning">{warning}</Text>}
+            <Box>
+              <Button key={`sweep-${orderId}`} label={label} onPress={() => start($, 'Cleaning up', () => cleanUp($, orderId))} />
+            </Box>
           </Box>
-        </Box>
-      ))}
+        )
+      })}
       {news}
       <Box>
         <Button key="back" hotkey="b" label="Back" variant="primary" onPress={() => go($, { at: 'wall' })} />
