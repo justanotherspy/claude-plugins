@@ -26,14 +26,14 @@ When in doubt, use takes with 3 cooks. When the job is small enough for one agen
 - **counts**: exact numbers. "3 cars" is an order. "Some cars" gets you fifty.
 - **look**: how it should look and feel, in the person's words. Point to a file in the project when they gave a picture.
 - **leave_out**: what not to build. Big orders fail by growing.
-- **first_bite**: the smallest version worth looking at. Every cook makes it before anything else, so the wall has pictures early. If the order is huge, make the whole ticket about the first playable piece and tell the person that the rest comes after.
-- Keep it original. If the person names a real game, brand or product, write down the qualities they like about it (fast, foggy, low camera), and not its name, characters, logo or level design.
+- **first_bite**: the smallest version worth looking at. Every cook makes it before anything else, so the wall has pictures early. It is for takes: with stations every cook has another part, so leave it out there and say in each brief what comes first. If the order is huge, make the whole ticket about the first playable piece and tell the person that the rest comes after.
+- Keep it original. If the person names somebody else's game, brand or product, write down the qualities they like about it (fast, foggy, low camera), and not its name, characters, logo or level design. The project's own name and logo are fine, and so is naming a service it uses.
 
 ## 4. The three commands
 
-They run on the person's computer once the person says go, so keep each one line, plain, and easy to read. Before you put a program in one, check that it is there (`command -v node`). A longer command goes into a script file that a cook writes, or that you write first if the person agrees.
+The ticket shows them in full, and the person's go is a yes to them: Megacook runs them on the person's computer, and the cooks may run them without asking again. So keep each one line, plain, and easy to read. Before you put a program in one, check that it is there (`command -v node`). A longer command goes into a script that is in the project already, or that you write before you hang the ticket, if the person agrees. Tell the person to read it. Never name a script that a cook will write: the person would say yes to something nobody has seen.
 
-- **prep** makes a fresh copy of the repository ready: `npm ci`, `uv sync`. Files that git ignores, such as `.env` and `node_modules`, are not in the copies. `$PROJECT` is the original folder, for what has to be copied from there. Leave prep out when nothing is needed.
+- **prep** makes a fresh copy of the repository ready: `npm ci`, `uv sync`. Files that git ignores, such as `.env` and `node_modules`, are not in the copies. `$PROJECT` is the session's folder in the original project, for what has to be copied from there. Leave prep out when nothing is needed.
 - **show** puts the work on the wall. It either writes a PNG to `"$PLATE"`, about 800x600, or prints text. It has two minutes. `$PORT` is a port of the cook's own. Whatever it starts it has to stop, and a server in the background needs its output sent to /dev/null, or the command never ends.
 - **taste** fails when the work is broken: `npm test`, a build, a type check. It runs before anything lands. It has ten minutes.
 
@@ -45,11 +45,13 @@ A show command that works is worth more than anything else on the ticket. If the
 # a web page, no server (in a container or as root, Chrome also needs --no-sandbox)
 google-chrome --headless --hide-scrollbars --window-size=800,600 --virtual-time-budget=3000 --screenshot="$PLATE" "file://$PWD/index.html"
 # a page that needs its server
-npx vite --port $PORT >/dev/null 2>&1 & S=$!; sleep 4; npx playwright screenshot --viewport-size=800,600 http://localhost:$PORT "$PLATE"; kill $S
+node_modules/.bin/vite --port $PORT --strictPort >/dev/null 2>&1 & S=$!; sleep 4; npx playwright screenshot --viewport-size=800,600 http://localhost:$PORT "$PLATE"; kill $S
 # a plot, a report, a command line tool
 python3 plot.py "$PLATE"
 node cli.js --demo
 ```
+
+Start a server itself, and not through `npx` or `npm run`: those start another process, which `kill $S` does not reach.
 
 If nothing here can take a picture, use text. If nothing can be shown at all, leave show out and say so.
 
