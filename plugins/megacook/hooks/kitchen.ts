@@ -60,6 +60,7 @@ const starts = new Map<string, symbol>()
 const hiring = new Set<symbol>()
 /** Every agent Megacook ever started here, on an order or not. */
 const hired = new Set<string>()
+/** Agents whose last words are Megacook's and not their own. */
 const braked = new Set<string>()
 const missed = new Map<string, number>()
 /** Cooks that settle a conflict with the project because the person wanted to keep their work. */
@@ -198,15 +199,15 @@ async function isCook($: Engine, agentId: string): Promise<boolean> {
 
 export const isHired = (agentId: string): boolean => hired.has(agentId)
 
-/** The cook an agent works for. One that was started a moment ago gets its cook soon, so that is waited for. */
+/** The cook an agent works for. An agent takes its first step before its id is written down here, so that is waited for. */
 async function workerOf($: Engine, agentId: string): Promise<(Seat & { at: At }) | undefined> {
-  let found = await cookOf($, agentId)
-  if (found || !(await isCook($, agentId))) return found
-  for (let waited = 0; !found && hiring.size > 0 && waited < HIRE_MS; waited += 100) {
+  for (let waited = 0; ; waited += 100) {
+    // Asked before looking, and not after: an id may be written down while the order is on its way here.
+    const isLast = hiring.size === 0 || waited >= HIRE_MS
+    const found = await cookOf($, agentId)
+    if (found || isLast || !(await isCook($, agentId))) return found
     await $.clock.sleep(100)
-    found = await cookOf($, agentId)
   }
-  return found
 }
 
 /** The folder a cook works in: the same one in its copy that the session has in the project. */
@@ -843,13 +844,14 @@ export async function turnOver($: Engine, { agentId, answer, reason }: { agentId
   await readBills($)
   await editCook($, at, one => {
     // One with a word still to hear goes on with that.
-    const status = one.status !== 'cooking' ? one.status : reason === 'answer' ? (one.toSay ? 'waiting' : 'plated') : reason === 'aborted' ? 'stopped' : 'failed'
+    const status = one.status !== 'cooking' ? one.status : wasBraked ? 'stopped' : reason === 'answer' ? (one.toSay ? 'waiting' : 'plated') : reason === 'aborted' ? 'stopped' : 'failed'
     const said = wasBraked ? undefined : clip(plain(answer).trim(), 1500)
     return {
       ...omit(one, 'doing', 'asks'),
       status,
       endedAt: now,
       ...(said ? { said } : {}),
+      ...(wasBraked && status === 'stopped' ? { note: 'It was held back before its next step. Send it back to work to go on.' } : {}),
       ...(status === 'failed' ? { note: reason === 'refusal' ? 'The model refused to go on with this.' : 'The model could not be reached.' } : {}),
     }
   })
@@ -894,7 +896,10 @@ async function callOut($: Engine, at: At): Promise<void> {
 }
 
 /** What a cook reads in place of an answer when no request may go out. */
-export const halted = (why: string): string => `[Megacook stopped this cook: ${why}. Nothing was done in this turn.]`
+export function halted(agentId: string, why: string): string {
+  braked.add(agentId)
+  return `[Megacook stopped this cook: ${why}. Nothing was done in this turn.]`
+}
 
 /**
  * Looked at before every request a cook makes. A reason to stop here means no
@@ -903,10 +908,7 @@ export const halted = (why: string): string => `[Megacook stopped this cook: ${w
 export async function brake($: Engine, agentId: string): Promise<string | undefined> {
   await readBills($)
   const found = await workerOf($, agentId)
-  const stopped = (why: string) => {
-    braked.add(agentId)
-    return halted(why)
-  }
+  const stopped = (why: string) => halted(agentId, why)
   // Nobody would see what it costs, nor could stop it.
   if (!found) return (await isCook($, agentId)) ? stopped('it is on no order any more') : undefined
   const { order, cook, at } = found

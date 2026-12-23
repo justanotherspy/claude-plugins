@@ -52,7 +52,7 @@ export type World = {
   isDeaf: boolean
   /** The engine gives no list of agents. */
   isLost: boolean
-  /** Holds back the start of an agent for as long as it takes. */
+  /** Holds back the answer that an agent has started. The agent itself is there, and at work, before that. */
   hold: Promise<void> | undefined
   isPlaced: boolean
   isOpen: boolean
@@ -132,11 +132,11 @@ export function world(on: On, { env = { HOME: '/home/dana' } }: { env?: Record<s
   on('agent.limits', () => ({ value: { isBackgroundEnabled: true } as never }))
   on('agent.list', () => (it.isLost ? { deny: 'agent.list failed' } : { value: it.agents }) as never)
   on('agent.spawn', async (_, e) => {
-    await it.hold
     const agentId = `agent-${it.agents.length + 1}`
     const { subagent_type: type, cwd = '' } = e as unknown as { subagent_type: string; cwd?: string }
     it.agents.push({ id: agentId, type, label: e.description, description: e.description, taskStatus: 'running', cost: { usd: 0 }, cwd } as unknown as AgentInfo)
     it.spawned.push({ agentId, prompt: e.prompt, cwd })
+    await it.hold
     // The engine takes no agent id from anyone else, so the mod finds this one in the list.
     return { model: 'claude' }
   })

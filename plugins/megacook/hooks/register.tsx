@@ -277,7 +277,7 @@ export const register: Register = (on, options) => {
     return yield* why ? halt(e, why) : next(e)
   }).catch(async function* (_, e, next) {
     // A step nobody could check may cost money nobody counted.
-    return yield* !next.called && e.agentId && isHired(e.agentId) ? halt(e, halted('it could not check the heat')) : next(e)
+    return yield* !next.called && e.agentId && isHired(e.agentId) ? halt(e, halted(e.agentId, 'it could not check the heat')) : next(e)
   })
 
   on('turn.complete', async ($, e, next) => {

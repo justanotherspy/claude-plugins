@@ -56,6 +56,40 @@ describe('one agent for each cook', () => {
     expect([...it.spawned.map(({ prompt }) => prompt), ...it.sent.map(({ text }) => text)].join()).toContain('make it blue')
   })
 
+  test('takes its first step before anyone here knows its id', async ($, on) => {
+    const it = world(on)
+    const out = requests(on)
+    const kept = memory(on)
+    const [started, looked] = [gate(), gate()]
+    it.hold = started.wait
+    await cooking($, it, parts(1))
+    const id = agentOf(it, 'Basil')
+    const first = step($, id)
+    await it.clock.advance(100)
+    // Its id is written down while the order, without it, is on its way to who asked for it.
+    kept.slow = looked.wait
+    await it.clock.advance(100)
+    expect(kept.slow).toBe(undefined)
+    started.open()
+    await it.clock.advance(1)
+    expect(JSON.stringify(kept.get('order'))).toContain(id)
+    looked.open()
+    await it.pass(1)
+    expect((await first).answer).toBe('on it')
+    expect(out).toEqual([id])
+  })
+
+  test('that is held back has not plated anything', async ($, on) => {
+    const it = world(on)
+    requests(on)
+    await cooking($, it, parts(1))
+    it.isLost = true
+    const { answer } = await step($, agentOf(it, 'Basil'))
+    it.isLost = false
+    await cook($, it, 'Basil', {}, { says: answer })
+    expect(await say($, it, 'status')).toContain('Basil: stopped, part 0, $0.50. It was held back before its next step.')
+  })
+
   test('hears what was said while it was being started', async ($, on) => {
     const it = world(on)
     const slow = gate()
@@ -206,6 +240,14 @@ describe('who is at work', () => {
     expect(it.spawned.length).toBe(2)
   })
 
+  test('the bell rings once for two that are done at once', async ($, on) => {
+    const it = world(on)
+    await cooking($, it, parts(2))
+    for (const name of ['Basil', 'Miso']) await $.turn.complete({ turnId: 't', agentId: agentOf(it, name), answer: 'done', reason: 'answer' } as never)
+    await it.pass(3)
+    expect(it.notes).toEqual(['Megacook: A game. 2 plates are on the wall.'])
+  })
+
   test('the bell rings once, when the last one is done, and not for who was stopped', async ($, on) => {
     const it = world(on)
     await cooking($, it, parts(3))
@@ -239,6 +281,18 @@ describe('a change of mind', () => {
       expect(it.files.has(`${ROOT}/src/0/a.js`)).toBe(false)
     })
   }
+
+  test('work that a rewind took the order away from ends without a word', async ($, on) => {
+    const it = world(on)
+    const kept = memory(on)
+    const ui = await cooking($, it, parts(1))
+    await $.turn.complete({ turnId: 't', agentId: agentOf(it, 'Basil'), answer: 'done', reason: 'answer' } as never)
+    kept.put('order', { ...(kept.get('order') as object), value: null })
+    await it.pass(3)
+    expect(kept.get('notice')).toMatchObject({ value: null })
+    expect(it.toasts).toEqual([])
+    expect(await shown(ui)).not.toContain('no copy to work with')
+  })
 
   test('what an order that is gone still had running says nothing on the next one', async ($, on) => {
     const it = world(on)

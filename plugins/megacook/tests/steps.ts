@@ -108,18 +108,34 @@ export function gate(): { open: () => void; wait: Promise<void> } {
   return { open, wait }
 }
 
+type Memory = {
+  get: (key: string) => unknown
+  put: (key: string, value: unknown) => void
+  /** Holds back the answer to the next look at the order, which then is what stood there before. */
+  slow: Promise<void> | undefined
+}
+
 /** The kept values as the engine holds them, so a test can put back what stood there, as a rewind does. */
-export function memory(on: On): { get: (key: string) => unknown; put: (key: string, value: unknown) => void } {
+export function memory(on: On): Memory {
   const all = new Map<string, { value: unknown; version: number }>()
   const now = (key: string) => all.get(key) ?? { value: undefined, version: 0 }
-  on('state.get', { plugin: 'megacook' }, (_, e) => ({ value: now(e.key) }) as never)
+  on('state.get', { plugin: 'megacook' }, async (_, e) => {
+    const value = now(e.key)
+    const { slow } = kept
+    if (slow && e.key === 'order') {
+      kept.slow = undefined
+      await slow
+    }
+    return { value } as never
+  })
   on('state.set', { plugin: 'megacook' }, (_, e) => {
     const { version } = now(e.key)
     if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isSet: false, version } } as never
     all.set(e.key, { value: e.value, version: version + 1 })
     return { value: { isSet: true, version: version + 1 } } as never
   })
-  return { get: key => now(key).value, put: (key, value) => void all.set(key, { value, version: now(key).version + 1 }) }
+  const kept: Memory = { get: key => now(key).value, put: (key, value) => void all.set(key, { value, version: now(key).version + 1 }), slow: undefined }
+  return kept
 }
 
 /** The show and taste commands of the ticket: a picture, and a test that passes. */
