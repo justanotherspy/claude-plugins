@@ -18,6 +18,7 @@ catalogs them all and points at where to fetch each one.
 | `sprites`       | [`superfly/sprites-claude-plugin`](https://github.com/superfly/sprites-claude-plugin) | Create, inspect, and operate remote Sprites environments (external plugin, maintained by Fly.io). |
 | `output-styles` | [`plugins/output-styles`](plugins/output-styles)                    | Output styles for Claude Code — currently `ASD-STE100`, Simplified Technical English for prose. |
 | `spymaster`     | [`plugins/spymaster`](plugins/spymaster)                            | Send Claude Managed Agents on missions from inside Claude Code: a mod with a live panel for their questions, approvals and patches, and an MCP server so Claude can send them too. `/spymaster demo` is free and needs no key. |
+| `stockpot`      | [`plugins/stockpot`](plugins/stockpot)                              | Your day, your CI and your cloud agents on one stove: a mod with a live panel and status views that show in the desktop app too, and Spymaster one press away when CI goes red. Does the work of `garlic` and `shuck` in one. Needs the [`stockpot`](https://github.com/justanotherspy/stockpot) binary on PATH; `/stockpot demo` shows it without. |
 
 ## How sources are declared
 
@@ -28,7 +29,7 @@ per the [plugin marketplace reference](https://code.claude.com/docs/en/plugin-ma
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------- |
 | A subdirectory of another repo              | [`git-subdir`](https://code.claude.com/docs/en/plugin-marketplaces#git-subdirectories) with an `https://` `url` + `path` | `shuck`, `garlic`, `sproot`, `sprites` |
 | The root of another repo                    | `github` with `repo`                                                                                            | `humanizer`, `hey`           |
-| This repo                                   | A relative path starting with `./`                                                                              | `output-styles`, `spymaster` |
+| This repo                                   | A relative path starting with `./`                                                                              | `output-styles`, `spymaster`, `stockpot` |
 
 `git-subdir` does a partial clone (`--filter=tree:0`) and materializes only the
 named subdirectory, so pulling `plugins/shuck` does not download the rest of
@@ -69,6 +70,7 @@ Then install the plugins you want:
 /plugin install sprites@justanotherspy
 /plugin install output-styles@justanotherspy
 /plugin install spymaster@justanotherspy
+/plugin install stockpot@justanotherspy
 ```
 
 To enable plugins automatically for a repo, add them to that repo's
@@ -106,3 +108,4 @@ requires and the manifest validator does not check), then fetches each plugin
 from its real source and validates it: `--strict` for plugins maintained here,
 errors only for external plugins (entries with an `author`). A second job runs
 the tests of `plugins/spymaster`, and fails when its built server is out of date.
+A third runs the tests of `plugins/stockpot`.
