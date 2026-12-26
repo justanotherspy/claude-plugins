@@ -14,7 +14,6 @@ catalogs them all and points at where to fetch each one.
 | `garlic`        | [`justanotherspy/garlic`](https://github.com/justanotherspy/garlic) | Ward off AI burnout: a mod that tracks your time against your agents' time, with a status line entry, break nudges and a `/garlic` panel. Needs the `garlic` binary on PATH (`brew install --cask justanotherspy/tap/garlic` or `cargo install garlic-ward`). |
 | `sproot`        | [`justanotherspy/sproot`](https://github.com/justanotherspy/sproot) | Author and convert `sproot.yaml` configs — `/sproot:script-convert` + `/sproot:author-config` skills. |
 | `humanizer`     | [`blader/humanizer`](https://github.com/blader/humanizer)           | Rewrite AI-sounding text so it reads naturally without changing what it says (external plugin, maintained by blader). |
-| `hey`           | [`justanotherspy/hey-cli`](https://github.com/justanotherspy/hey-cli) (fork of `basecamp/hey-cli`) | HEY email, calendars, todos, journal and time tracking from Claude Code (external plugin, maintained by 37signals). Needs the `hey` binary on PATH. |
 | `sprites`       | [`superfly/sprites-claude-plugin`](https://github.com/superfly/sprites-claude-plugin) | Create, inspect, and operate remote Sprites environments (external plugin, maintained by Fly.io). |
 | `output-styles` | [`plugins/output-styles`](plugins/output-styles)                    | Output styles for Claude Code — currently `ASD-STE100`, Simplified Technical English for prose. |
 | `spymaster`     | [`plugins/spymaster`](plugins/spymaster)                            | Send Claude Managed Agents on missions from inside Claude Code: a mod with a live panel for their questions, approvals and patches, and an MCP server so Claude can send them too. `/spymaster demo` is free and needs no key. |
@@ -28,7 +27,7 @@ per the [plugin marketplace reference](https://code.claude.com/docs/en/plugin-ma
 | Where the plugin lives                      | Source type                                                                                                   | Used by                      |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------- |
 | A subdirectory of another repo              | [`git-subdir`](https://code.claude.com/docs/en/plugin-marketplaces#git-subdirectories) with an `https://` `url` + `path` | `shuck`, `garlic`, `sproot`, `sprites` |
-| The root of another repo                    | `github` with `repo`                                                                                            | `humanizer`, `hey`           |
+| The root of another repo                    | `github` with `repo`                                                                                            | `humanizer`                  |
 | This repo                                   | A relative path starting with `./`                                                                              | `output-styles`, `spymaster`, `stockpot` |
 
 `git-subdir` does a partial clone (`--filter=tree:0`) and materializes only the
@@ -66,7 +65,6 @@ Then install the plugins you want:
 /plugin install garlic@justanotherspy
 /plugin install sproot@justanotherspy
 /plugin install humanizer@justanotherspy
-/plugin install hey@justanotherspy
 /plugin install sprites@justanotherspy
 /plugin install output-styles@justanotherspy
 /plugin install spymaster@justanotherspy
