@@ -31,6 +31,8 @@ export type StockpotLook = {
   ci: StockpotCi
   pins: { total: number; unpinned: number }
   toolchain: { due: string[]; missing: number; note?: string }
+  /** Firmware updates that wait, and the last backup. Older binaries do not say. */
+  laptop?: { firmware: number; urgent: number; isBackedUp: boolean; backup?: string }
   mail: { unseen?: number; note?: string }
   drops: { queued: number; dead: number }
 }

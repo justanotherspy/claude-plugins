@@ -77,15 +77,22 @@ export function shares(parts: number[], columns: number): number[] {
   return sized
 }
 
+/** What the firmware needs, for a laptop that has updates waiting. */
+export function firmware({ firmware: waiting, urgent }: NonNullable<StockpotLook['laptop']>): string {
+  return `${count(waiting, 'update')} waiting${urgent ? `, ${urgent} urgent` : ''}`
+}
+
 /** Everything as text, for where no panel can be drawn. */
 export function describe(look: StockpotLook): string {
-  const { ci, pins, mail, drops } = look
+  const { ci, pins, laptop, mail, drops } = look
   const lines = [
     `Today: ${duration(look.minutes)}${look.target === undefined ? '' : ` of ${duration(look.target)}`} (only you ${duration(look.onlyYou)}, both ${duration(look.both)}, only agents ${duration(look.onlyAgents)})`,
     `CI: ${verdict(ci)}${ci.target ? ` on ${ci.target}` : ''}${ci.failed.length ? `: ${whatFailed(ci, 8)}` : ''}`,
     `Action pins: ${pins.unpinned ? `${pins.unpinned} of ${pins.total} not pinned` : `${pins.total} pinned`}`,
   ]
   if (look.toolchain.due.length) lines.push(`Toolchain: ${count(look.toolchain.due.length, 'module')} due`)
+  if (laptop?.firmware) lines.push(`Firmware: ${firmware(laptop)}`)
+  if (laptop?.backup) lines.push(`Backup: ${laptop.backup}`)
   if (mail.unseen !== undefined) lines.push(`Imbox: ${mail.unseen} unseen`)
   if (drops.queued + drops.dead) lines.push(`Dead drops: ${drops.queued} queued, ${drops.dead} dead`)
   return lines.join('\n')

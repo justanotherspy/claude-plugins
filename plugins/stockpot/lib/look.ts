@@ -22,6 +22,16 @@ function json(text: string): unknown {
   }
 }
 
+/** Not there from a binary older than its `freeze` and `stove`. */
+function toLaptop(raw: unknown): StockpotLook['laptop'] {
+  if (raw === undefined) return undefined
+  const laptop = fields(raw)
+  const backup = fields(laptop.backup)
+  const waiting = list(laptop.firmware).map(fields)
+  const urgent = waiting.filter(one => one.urgency === 'High' || one.urgency === 'Critical').length
+  return some({ firmware: waiting.length, urgent, isBackedUp: backup.recent === true, backup: line(backup.brief, 60) })
+}
+
 const VERDICTS: readonly string[] = ['passing', 'failing', 'running']
 
 function toCi(raw: unknown): StockpotCi {
@@ -64,6 +74,7 @@ export function readLook(stdout: string): StockpotLook | null {
     ci: toCi(all.ci),
     pins: { total: amount(pins.total), unpinned: amount(pins.unpinned) },
     toolchain: some({ due: list(toolchain.due).flatMap(name => line(name) ?? []), missing: amount(toolchain.missing), note: line(toolchain.note) }),
+    laptop: toLaptop(all.laptop),
     mail: some({ unseen: maybeAmount(mail.unseen), note: line(mail.note) }),
     drops: { queued: amount(drops.queued), dead: amount(drops.dead) },
   })

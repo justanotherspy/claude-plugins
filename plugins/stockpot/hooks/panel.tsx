@@ -6,7 +6,7 @@ import type { FieldAgent, StockpotLook, StockpotPage, StockpotViews } from '../t
 import { agentsHere, timeTone, type Tone } from '../lib/chips.ts'
 import { errands } from '../lib/errands.ts'
 import { FIRE } from '../lib/pot.ts'
-import { count, duration, money, nextNudge, verdict } from '../lib/words.ts'
+import { count, duration, firmware, money, nextNudge, verdict } from '../lib/words.ts'
 import { changeViews, GET_SPYMASTER, handToClaude, readOut, refresh, reset, sendAgent, setDemo, showCard, spymaster, start, togglePause } from './actions.ts'
 import { bandLook, pot, splitBar, splitKey, timeBar, weekChart, type Shown } from './parts.tsx'
 import { readBusy, readField, readHasSpymaster, readIsDemo, readLookNow, readPage, readProblem, readReport, readViews, turnTo, type Engine } from './state.ts'
@@ -127,6 +127,8 @@ function today($: Engine, shown: Shown, look: StockpotLook, agents: FieldAgent[]
       {fact(shown, 'Agents', agentsHere(look))}
       {look.pins.total > 0 && fact(shown, 'Pins', look.pins.unpinned ? `${look.pins.unpinned} of ${look.pins.total} actions not pinned` : `all ${look.pins.total} actions pinned`, look.pins.unpinned ? 'warning' : undefined)}
       {(look.toolchain.due.length > 0 || look.toolchain.missing > 0) && fact(shown, 'Tools', tools(look))}
+      {look.laptop !== undefined && look.laptop.firmware > 0 && fact(shown, 'Firmware', `${firmware(look.laptop)} (stockpot stove)`, look.laptop.urgent ? 'warning' : undefined)}
+      {look.laptop?.backup !== undefined && fact(shown, 'Backup', `${look.laptop.backup}${look.laptop.isBackedUp ? '' : ' (stockpot freeze)'}`)}
       {look.mail.unseen !== undefined && fact(shown, 'Imbox', `${look.mail.unseen} unseen`)}
       {look.drops.queued + look.drops.dead > 0 && fact(shown, 'Drops', `${look.drops.queued} queued, ${look.drops.dead} dead`, look.drops.dead ? 'error' : undefined)}
     </Box>
@@ -176,7 +178,7 @@ function today($: Engine, shown: Shown, look: StockpotLook, agents: FieldAgent[]
 /** What the toolchain needs, by name while the names are few. */
 function tools({ toolchain: { due, missing } }: StockpotLook): string {
   if (!due.length) return `${missing} not installed`
-  return `${due.length <= 4 ? due.join(', ') : `${due.length} modules`} due (run stockpot devup)`
+  return `${due.length <= 4 ? due.join(', ') : `${due.length} modules`} due (run stockpot restock)`
 }
 
 function fact({ ui }: Shown, name: string, value: string, tone?: Tone) {

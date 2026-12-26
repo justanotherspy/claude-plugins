@@ -29,6 +29,7 @@ export function sampleLook(now: number): StockpotLook {
     },
     pins: { total: 11, unpinned: 3 },
     toolchain: { due: ['rust', 'node', 'uv'], missing: 0 },
+    laptop: { firmware: 2, urgent: 1, isBackedUp: true, backup: '2 days ago' },
     mail: { unseen: 4 },
     drops: { queued: 1, dead: 0 },
   }

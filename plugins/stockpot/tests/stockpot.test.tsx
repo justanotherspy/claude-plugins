@@ -8,7 +8,7 @@ import { errands } from '../lib/errands.ts'
 import { leavesOpen, onTopOf, readAgents, readLook } from '../lib/look.ts'
 import { potFrame, potSvg } from '../lib/pot.ts'
 import { sampleAgents, sampleLook } from '../lib/samples.ts'
-import { duration, shares } from '../lib/words.ts'
+import { describe as inWords, duration, shares } from '../lib/words.ts'
 import { BAND, CORNER, NOW, PANE, RED, status, world, type World } from './world.ts'
 
 const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
@@ -48,6 +48,15 @@ describe('what the binary says', () => {
     expect(leavesOpen(before, bare)).toBe(false)
     expect(leavesOpen(look(), bare)).toBe(true)
     expect(onTopOf(before, look()).ci.verdict).toBe('passing')
+  })
+
+  test('the laptop shows when the binary knows it, and an older binary still counts', () => {
+    expect(look().laptop).toBe(undefined)
+    const known = look({ laptop: { backup: { recent: false, brief: 'none yet' }, firmware: [{ name: 'BIOS', urgency: 'High' }, { name: 'Dock', urgency: null }], firmware_note: null } })
+    expect(known.laptop).toEqual({ firmware: 2, urgent: 1, isBackedUp: false, backup: 'none yet' })
+    expect(chips(known, []).find(chip => chip.key === 'firmware')?.value).toBe('1 urgent')
+    expect(inWords(known)).toContain('Firmware: 2 updates waiting, 1 urgent')
+    expect(look({ laptop: 'x' }).laptop).toEqual({ firmware: 0, urgent: 0, isBackedUp: false })
   })
 
   test('missions of another shape are left out', () => {
@@ -93,7 +102,8 @@ describe('drawings', () => {
 for (const surface of SURFACES) {
   describe(`on ${surface}`, () => {
     test('every band look, every page and the card draw', async ($, on) => {
-      const it = world(on, { near: status({ ci: RED, pins: { total: 4, unpinned: 2 } }), far: status({ ci: RED, pins: { total: 4, unpinned: 2 } }), missions: holding(MISSION), hasSpymaster: true })
+      const day = status({ ci: RED, pins: { total: 4, unpinned: 2 }, laptop: { backup: { recent: false, brief: 'none yet' }, firmware: [{ name: 'BIOS', urgency: 'High' }] } })
+      const it = world(on, { near: day, far: day, missions: holding(MISSION), hasSpymaster: true })
       await begin($)
       await settle(it)
       for (const band of ['line', 'tickets', 'gauges', 'alerts', 'off']) {
@@ -105,7 +115,7 @@ for (const surface of SURFACES) {
         else expect(text).not.toContain('CI')
         await ui.unmount()
       }
-      for (const [page, words] of [['', 'Next nudge at 2h 00m'], ['ci', 'expected 3 croissants'], ['agents', 'NIGHT HERON'], ['views', 'Above the prompt'], ['week', 'Mon 2h 00m'], ['reset', 'gone for good']] as const) {
+      for (const [page, words] of [['', 'Next nudge at 2h 00m'], ['', '1 update waiting, 1 urgent (stockpot stove)'], ['', 'none yet (stockpot freeze)'], ['ci', 'expected 3 croissants'], ['agents', 'NIGHT HERON'], ['views', 'Above the prompt'], ['week', 'Mon 2h 00m'], ['reset', 'gone for good']] as const) {
         await type($, page)
         await settle(it)
         const ui = await $.ui.mount({ ...PANE, surface })

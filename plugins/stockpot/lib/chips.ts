@@ -7,7 +7,7 @@ import { afoot } from './look.ts'
 
 export type Tone = 'success' | 'error' | 'warning' | 'claude' | 'suggestion' | 'inactive'
 
-export type Chip = { key: 'time' | 'ci' | 'agents' | 'pins' | 'tools' | 'mail' | 'drops'; name: string; value: string; tone: Tone }
+export type Chip = { key: 'time' | 'ci' | 'agents' | 'pins' | 'tools' | 'firmware' | 'mail' | 'drops'; name: string; value: string; tone: Tone }
 
 /** How the day's budget stands: calm, then a warning for its last quarter, then over. */
 export const timeTone = (look: StockpotLook): Tone => (isOverdue(look) ? 'error' : (spent(look) ?? 0) >= 0.75 ? 'warning' : 'claude')
@@ -25,12 +25,13 @@ export function agentChip(agents: FieldAgent[]): Chip | undefined {
 }
 
 export function chips(look: StockpotLook, agents: FieldAgent[]): Chip[] {
-  const { ci, pins, toolchain, mail, drops } = look
+  const { ci, pins, toolchain, laptop, mail, drops } = look
   const all: (Chip | undefined | false)[] = [
     { key: 'time', name: 'Today', value: `${duration(look.minutes)}${look.target === undefined ? '' : ` / ${duration(look.target)}`}`, tone: timeTone(look) },
     { key: 'ci', name: 'CI', value: ci.verdict === 'unknown' ? 'no PR' : verdict(ci), tone: FIRE[ci.verdict] },
     agentChip(agents),
     pins.unpinned > 0 && { key: 'pins', name: 'Pins', value: `${pins.unpinned} loose`, tone: 'warning' },
+    laptop !== undefined && laptop.urgent > 0 && { key: 'firmware', name: 'Firmware', value: `${laptop.urgent} urgent`, tone: 'warning' },
     toolchain.due.length > 0 && { key: 'tools', name: 'Tools', value: `${toolchain.due.length} due`, tone: 'suggestion' },
     drops.dead > 0 && { key: 'drops', name: 'Drops', value: `${drops.dead} dead`, tone: 'error' },
     mail.unseen !== undefined && mail.unseen > 0 && { key: 'mail', name: 'Imbox', value: `${mail.unseen} unseen`, tone: 'suggestion' },
