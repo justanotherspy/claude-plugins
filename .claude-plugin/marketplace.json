@@ -173,6 +173,23 @@
         "claude-api"
       ],
       "strict": true
+    },
+    {
+      "name": "stockpot",
+      "source": "./plugins/stockpot",
+      "description": "Your day, your CI and your cloud agents on one stove: a mod with a live panel and status views that need no statusLine setting, so they show in the desktop app as well as the terminal. Red CI goes to Claude or, with Spymaster, to an agent in the cloud. Brings the CI monitor and MCP server of the stockpot binary. See a sample day with /stockpot demo.",
+      "homepage": "https://github.com/justanotherspy/claude-plugins/tree/main/plugins/stockpot",
+      "repository": "https://github.com/justanotherspy/claude-plugins",
+      "license": "MIT",
+      "category": "development",
+      "keywords": [
+        "mod",
+        "statusline",
+        "ci",
+        "time-tracking",
+        "mcp"
+      ],
+      "strict": true
     }
   ]
 }
