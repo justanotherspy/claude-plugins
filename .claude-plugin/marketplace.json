@@ -152,10 +152,14 @@
     },
     {
       "name": "stockpot",
-      "source": "./plugins/stockpot",
-      "description": "Your day, your CI and your cloud agents on one stove: a mod with a live panel and status views that need no statusLine setting, so they show in the desktop app as well as the terminal. Red CI goes to Claude or, with Spymaster, to an agent in the cloud. Brings the CI monitor and MCP server of the stockpot binary. See a sample day with /stockpot demo.",
-      "homepage": "https://github.com/justanotherspy/claude-plugins/tree/main/plugins/stockpot",
-      "repository": "https://github.com/justanotherspy/claude-plugins",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/justanotherspy/stockpot.git",
+        "path": "plugins/stockpot"
+      },
+      "description": "Your day, your CI, your cloud agents and your sous on one stove: a mod with a live panel and status views that need no statusLine setting, so they show in the desktop app as well as the terminal. Red CI goes to Claude or, with Spymaster, to an agent in the cloud. Brings the CI monitor, the MCP server and a skill for the stockpot binary. Needs the stockpot binary on PATH; /stockpot demo shows a sample day without it.",
+      "homepage": "https://github.com/justanotherspy/stockpot/tree/main/plugins/stockpot",
+      "repository": "https://github.com/justanotherspy/stockpot",
       "license": "MIT",
       "category": "development",
       "keywords": [

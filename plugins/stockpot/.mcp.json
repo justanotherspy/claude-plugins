@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "stockpot": {
-      "command": "stockpot",
-      "args": ["mcp"]
-    }
-  }
-}
